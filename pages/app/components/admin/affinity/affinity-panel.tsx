@@ -1,290 +1,311 @@
-import * as React from "react";
-import useAsyncFn from 'react-use/lib/useAsyncFn';
-import { Button } from "../../ui/button";
-import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableHead,
-  TableRow,
-  TableCell,
-} from "../../ui/table";
-import Input from "../../ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select";
-import { useAdminApi, type AffinityMapping, type ModelConfig } from "~/apis";
-import { Trash2, RefreshCcw } from "lucide-react";
+import { useCallback, useEffect, useState } from 'react'
+import { RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import type { AdminApi, AffinityMapping } from '~/apis'
+import { useResource } from '~/lib/use-resource'
+import { Actions, dateTime, LoadState, ModelLink, PageHeader } from '../common'
+import { Button } from '../../ui/button'
+import { ConfirmDialog } from '../../ui/confirm-dialog'
+import Input from '../../ui/input'
+import { CopyButton } from '../../ui/secret'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 
-export function AffinityPanel({ api }: { api: ReturnType<typeof useAdminApi> }) {
-  const [mappings, setMappings] = React.useState<AffinityMapping[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [models, setModels] = React.useState<ModelConfig[]>([]);
-  const [filterModel, setFilterModel] = React.useState<string>("");
-  const [filterBackendId, setFilterBackendId] = React.useState<string>("");
-  const [page, setPage] = React.useState(0);
-  const limit = 50;
+const pageSize = 50
 
-  const [listState, load] = useAsyncFn(async () => {
-    try {
-      const filter: any = {};
-      if (filterModel) filter.model = filterModel;
-      if (filterBackendId) filter.backendId = filterBackendId;
-
-      const data = await api.listAffinityMappings({
-        ...filter,
-        limit,
-        offset: page * limit
-      });
-      setMappings(data.mappings);
-      setTotal(data.total);
-      return data;
-    } catch (error: any) {
-      if (error?.message?.includes('Unauthorized') || error?.message?.includes('401')) {
-        localStorage.removeItem('adminApiKey');
-        window.location.reload();
-      }
-      throw error;
-    }
-  }, [api, filterModel, filterBackendId, page]);
-
-  const [modelsState, loadModels] = useAsyncFn(async () => {
-    try {
-      const data = await api.listModels();
-      setModels(data);
-      return data;
-    } catch (error) {
-      console.error('Failed to load models:', error);
-      return [];
-    }
-  }, [api]);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
-
-  React.useEffect(() => {
-    loadModels();
-  }, [loadModels]);
-
-  const [deleteState, deleteMapping] = useAsyncFn(
-    async (model: string, sessionId: string) => {
-      if (!confirm(`确定要删除 ${model}:${sessionId} 的亲和性映射吗？`)) return;
-      await api.deleteAffinityMapping(model, sessionId);
-      await load();
-    },
-    [api, load]
-  );
-
-  const [clearState, clearMappings] = useAsyncFn(
-    async () => {
-      const filter: any = {};
-      if (filterModel) filter.model = filterModel;
-      if (filterBackendId) filter.backendId = filterBackendId;
-
-      if (Object.keys(filter).length === 0) {
-        alert('请至少选择一个过滤条件再清除映射');
-        return;
-      }
-
-      const filterDesc = Object.entries(filter)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ');
-
-      if (!confirm(`确定要清除符合条件的所有亲和性映射吗？\n过滤条件: ${filterDesc}`)) return;
-
-      await api.clearAffinityMappings(filter);
-      await load();
-    },
-    [api, load, filterModel, filterBackendId]
-  );
-
-  const totalPages = Math.ceil(total / limit);
-
-  const formatDate = (date: string | Date) => {
-    return new Date(date).toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit'
-    });
-  };
-
+function LastAccess({ value, now }: { value: Date | string; now: number }) {
+  const elapsed = Math.max(0, now - new Date(value).getTime())
+  const minutes = Math.floor(elapsed / 60000)
   return (
-    <div className="space-y-4">
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-semibold">亲和性映射管理 (Affinity Mappings)</h2>
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={load}
-              disabled={listState.loading}
-            >
-              <RefreshCcw className="w-4 h-4 mr-1" />
-              刷新
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={clearMappings}
-              disabled={clearState.loading || (!filterModel && !filterBackendId)}
-            >
-              <Trash2 className="w-4 h-4 mr-1" />
-              批量清除
-            </Button>
-          </div>
-        </div>
-        <div>
-          {/* Filters */}
-          <div className="mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-sm mb-1">按 Model 过滤</label>
-              <Select value={filterModel} onValueChange={(v) => {
-                setFilterModel(v === "all" ? "" : v);
-                setPage(0);
-              }}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="全部模型" />
+    <div className="text-xs tabular-nums">
+      {dateTime(value)}
+      <p className="hint">
+        {minutes ? `${minutes} 分钟前` : '刚刚'} ·{' '}
+        {minutes < 60 ? `剩余 ${60 - minutes} 分钟` : '已过期'}
+      </p>
+    </div>
+  )
+}
+
+function Session({ value }: { value: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <code className="min-w-0 break-all text-xs">{value}</code>
+      <CopyButton label="复制 Session ID" value={value} />
+    </div>
+  )
+}
+
+export function AffinityPanel({ api }: { api: AdminApi }) {
+  const [model, setModel] = useState('')
+  const [backend, setBackend] = useState('')
+  const [page, setPage] = useState(0)
+  const [target, setTarget] = useState<AffinityMapping | 'batch' | null>(null)
+  const [now, setNow] = useState(Date.now)
+  const models = useResource(api.listModels)
+  const backendId = backend.trim()
+  const filtered = !!(model || backendId)
+  const filters = [model && `模型 ${model}`, backendId && `Backend ID ${backendId}`]
+    .filter(Boolean)
+    .join(' · ')
+  const resource = useResource(
+    useCallback(async () => {
+      const result = await api.listAffinityMappings({
+        model: model || undefined,
+        backendId: backendId || undefined,
+        limit: pageSize,
+        offset: page * pageSize,
+      })
+      return { ...result, model, backendId, page }
+    }, [api, model, backendId, page])
+  )
+  const { data, loading, error, reload } = resource
+  const current =
+    data?.model === model && data.backendId === backendId && data.page === page ? data : undefined
+  const total = current?.total ?? 0
+  const pages = Math.max(1, Math.ceil(total / pageSize))
+  useEffect(() => {
+    if (current && page >= pages) setPage(pages - 1)
+  }, [current, page, pages])
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const actions = (mapping: AffinityMapping) => (
+    <Actions
+      name={`映射 ${mapping.model}/${mapping.sessionId}`}
+      remove={() => setTarget(mapping)}
+      disabled={loading}
+    />
+  )
+  const batchDisabled = !filtered || loading || !total || !!error
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="会话亲和映射"
+        subtitle="查看会话绑定的后端。最后一次成功访问后 1 小时过期。"
+      >
+        <Button
+          variant="outline"
+          disabled={loading}
+          onClick={() => {
+            setNow(Date.now())
+            void reload()
+          }}
+        >
+          <RefreshCw className={loading ? 'animate-spin' : ''} />
+          刷新
+        </Button>
+        <Button
+          variant="outline"
+          className="hover:text-destructive"
+          aria-describedby="batch-hint"
+          disabled={batchDisabled}
+          onClick={() => setTarget('batch')}
+        >
+          <Trash2 />
+          批量清除
+        </Button>
+      </PageHeader>
+      {models.error && <LoadState {...models} />}
+      <LoadState {...resource} data={current} />
+      <section className="panel overflow-hidden">
+        <div className="space-y-3 border-b p-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="field w-full sm:w-64">
+              <label htmlFor="filter-model">模型</label>
+              <Select
+                value={model ? `model:${model}` : 'all'}
+                onValueChange={(v) => {
+                  setModel(v === 'all' ? '' : v.slice(6))
+                  setPage(0)
+                }}
+              >
+                <SelectTrigger id="filter-model">
+                  <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">全部模型</SelectItem>
-                  {models.map(m => (
-                    <SelectItem key={m.model} value={m.model}>
-                      {m.model}
+                  {models.data?.map((item) => (
+                    <SelectItem key={item.model} value={`model:${item.model}`}>
+                      {item.model}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            <div>
-              <label className="block text-sm mb-1">按 Backend ID 过滤</label>
+            <div className="field flex-1 sm:max-w-64">
+              <label htmlFor="filter-backend">Backend ID</label>
               <Input
-                placeholder="输入 backend ID"
-                value={filterBackendId}
+                id="filter-backend"
+                value={backend}
+                placeholder="输入完整 ID"
                 onChange={(e) => {
-                  setFilterBackendId(e.target.value);
-                  setPage(0);
+                  setBackend(e.target.value)
+                  setPage(0)
                 }}
               />
             </div>
-            <div className="flex items-end">
-              <Button
-                variant="outline"
-                className="w-full"
-                onClick={() => {
-                  setFilterModel("");
-                  setFilterBackendId("");
-                  setPage(0);
-                }}
-              >
-                清除过滤
-              </Button>
-            </div>
+            <Button
+              variant="ghost"
+              disabled={!backend && !model && !page}
+              onClick={() => {
+                setBackend('')
+                setModel('')
+                setPage(0)
+              }}
+            >
+              <RotateCcw />
+              重置
+            </Button>
           </div>
-
-          {/* Stats */}
-          <div className="mb-4 text-sm text-gray-600">
-            共 {total} 条映射记录
-            {(filterModel || filterBackendId) && (
-              <span className="ml-2 text-blue-600">
-                (已过滤)
-              </span>
+          <p id="batch-hint" className="hint break-all" aria-live="polite">
+            {current ? `命中 ${total} 条` : error ? '查询失败' : '查询中…'} ·{' '}
+            {filters || '全部映射 · 请选择模型或输入 Backend ID 后再批量清除'}
+          </p>
+        </div>
+        {current &&
+          (total ? (
+            <>
+              <div className="hidden md:block">
+                <table aria-label="会话亲和映射" className="data-table">
+                  <thead>
+                    <tr>
+                      <th className="w-[17%]">模型</th>
+                      <th>Session ID</th>
+                      <th className="w-[15%]">Backend ID</th>
+                      <th className="w-20">访问次数</th>
+                      <th className="w-[15%]">创建时间</th>
+                      <th className="w-[20%]">最后访问</th>
+                      <th className="w-16 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {current.mappings.map((item) => (
+                      <tr key={JSON.stringify([item.model, item.sessionId])}>
+                        <td>
+                          <ModelLink model={item.model} />
+                        </td>
+                        <td>
+                          <Session value={item.sessionId} />
+                        </td>
+                        <td className="font-mono text-xs">{item.backendId}</td>
+                        <td className="tabular-nums">{item.accessCount}</td>
+                        <td className="hint tabular-nums">{dateTime(item.createdAt)}</td>
+                        <td>
+                          <LastAccess value={item.lastAccessedAt} now={now} />
+                        </td>
+                        <td>{actions(item)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="divide-y md:hidden">
+                {current.mappings.map((item) => (
+                  <article
+                    className="mobile-row"
+                    key={JSON.stringify([item.model, item.sessionId])}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <ModelLink model={item.model} />
+                      {actions(item)}
+                    </div>
+                    <div>
+                      <p className="hint">Session ID</p>
+                      <Session value={item.sessionId} />
+                    </div>
+                    <p>
+                      Backend ID　<code>{item.backendId}</code>
+                    </p>
+                    <p className="hint tabular-nums">
+                      访问 {item.accessCount} 次 · 创建于 {dateTime(item.createdAt)}
+                    </p>
+                    <div>
+                      <p className="hint">最后访问</p>
+                      <LastAccess value={item.lastAccessedAt} now={now} />
+                    </div>
+                  </article>
+                ))}
+              </div>
+              <footer className="flex flex-wrap items-center justify-between gap-3 border-t p-4">
+                <span className="hint tabular-nums">
+                  第 {page * pageSize + 1}–{page * pageSize + current.mappings.length} 条，共{' '}
+                  {total} 条 · 第 {page + 1} / {pages} 页
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!page || loading}
+                    onClick={() => setPage(page - 1)}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={page + 1 >= pages || loading}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </footer>
+            </>
+          ) : (
+            <p className="p-8 text-center text-muted-foreground">暂无匹配的会话映射</p>
+          ))}
+      </section>
+      <details className="panel p-4">
+        <summary className="font-medium">使用说明</summary>
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-muted-foreground">
+          <li>亲和映射记录模型下每个 Session ID 绑定的后端。</li>
+          <li>最后一次成功访问 1 小时后映射自动过期，查看列表不会续期。</li>
+          <li>在模型配置中开启会话亲和。</li>
+          <li>
+            客户端通过请求头 <code>X-Session-ID</code> 传递会话标识。
+          </li>
+          <li>
+            路由优先级为 <code>X-Backend-ID</code> &gt; 会话亲和 &gt; 负载均衡。
+          </li>
+        </ul>
+      </details>
+      {target && (
+        <ConfirmDialog
+          title={target === 'batch' ? '批量清除映射' : '删除会话映射'}
+          description={
+            target === 'batch'
+              ? `将清除筛选条件下所有页面的映射，当前命中 ${total} 条。`
+              : '将删除 1 条映射。下次请求将重新选择后端。'
+          }
+          confirmLabel={target === 'batch' ? '确认清除' : '确认删除'}
+          successMessage="已清除会话映射"
+          onClose={() => setTarget(null)}
+          disabled={target === 'batch' && batchDisabled}
+          onConfirm={async () => {
+            if (target === 'batch') {
+              if (!filtered) throw new Error('请先设置筛选条件。')
+              await api.clearAffinityMappings({
+                model: model || undefined,
+                backendId: backendId || undefined,
+              })
+            } else await api.deleteAffinityMapping(target.model, target.sessionId)
+            void reload()
+          }}
+        >
+          <div className="field-group break-all">
+            {target === 'batch' ? (
+              filters
+            ) : (
+              <>
+                <p>模型　{target.model}</p>
+                <p>Session ID　{target.sessionId}</p>
+                <p>Backend ID　{target.backendId}</p>
+              </>
             )}
           </div>
-
-          {listState.loading && <p className="text-sm text-gray-500">加载中...</p>}
-          {listState.error && <p className="text-sm text-red-600">错误: {listState.error.message}</p>}
-
-          {!listState.loading && mappings.length === 0 && (
-            <p className="text-sm text-gray-500 text-center py-8">
-              {filterModel || filterBackendId ? '没有符合条件的映射记录' : '暂无亲和性映射记录'}
-            </p>
-          )}
-
-          {!listState.loading && mappings.length > 0 && (
-            <>
-              <div className="border rounded-lg overflow-hidden">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Model</TableHead>
-                      <TableHead>Session ID</TableHead>
-                      <TableHead>Backend ID</TableHead>
-                      <TableHead>访问次数</TableHead>
-                      <TableHead>创建时间</TableHead>
-                      <TableHead>最后访问</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {mappings.map((mapping) => (
-                      <TableRow key={`${mapping.model}:${mapping.sessionId}`}>
-                        <TableCell className="font-mono text-sm">{mapping.model}</TableCell>
-                        <TableCell className="font-mono text-xs">{mapping.sessionId}</TableCell>
-                        <TableCell className="font-mono text-sm">{mapping.backendId}</TableCell>
-                        <TableCell>{mapping.accessCount}</TableCell>
-                        <TableCell className="text-xs">{formatDate(mapping.createdAt)}</TableCell>
-                        <TableCell className="text-xs">{formatDate(mapping.lastAccessedAt)}</TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => deleteMapping(mapping.model, mapping.sessionId)}
-                            disabled={deleteState.loading}
-                          >
-                            <Trash2 className="w-4 h-4 text-red-600" />
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-
-              {/* Pagination */}
-              {totalPages > 1 && (
-                <div className="mt-4 flex items-center justify-between">
-                  <div className="text-sm text-gray-600">
-                    第 {page + 1} / {totalPages} 页
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPage(p => Math.max(0, p - 1))}
-                      disabled={page === 0 || listState.loading}
-                    >
-                      上一页
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                      disabled={page >= totalPages - 1 || listState.loading}
-                    >
-                      下一页
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Help Section */}
-      <div className="border rounded-lg p-4 bg-gray-50">
-        <h3 className="text-base font-semibold mb-3">使用说明</h3>
-        <div className="text-sm text-gray-600 space-y-2">
-          <p>• <strong>亲和性映射</strong>：记录了哪个 session ID 被路由到哪个 backend</p>
-          <p>• <strong>自动清理</strong>：超过 1 小时未访问的映射会被自动删除</p>
-          <p>• <strong>启用方式</strong>：在模型配置中启用 "后端亲和性" 选项</p>
-          <p>• <strong>客户端使用</strong>：在请求头中添加 <code className="px-1 py-0.5 bg-gray-100 rounded">X-Session-ID</code> 即可</p>
-          <p>• <strong>优先级</strong>：X-Backend-ID (强制) &gt; 亲和性 &gt; 负载均衡</p>
-        </div>
-      </div>
+        </ConfirmDialog>
+      )}
     </div>
-  );
+  )
 }

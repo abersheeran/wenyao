@@ -1,132 +1,219 @@
-import * as React from "react";
-import useAsyncFn from 'react-use/lib/useAsyncFn';
-import { Button } from "../../ui/button";
-import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from "../../ui/table";
-import { useAdminApi, type Connection, type ModelConfig } from "~/apis";
-import { getProviderBadgeClass, getConnectionConfigDisplay, getProviderDisplayName } from "../../../config/provider-config";
-import { DeleteConfirmationDialog } from "../backends/delete-confirmation-dialog";
-import { ConnectionDialog } from "./connection-dialog";
+import { useCallback, useState } from 'react'
+import { Plus, ShieldCheck } from 'lucide-react'
+import type { AdminApi, Connection, ProviderType } from '~/apis'
+import { getConnectionConfigDisplay, getProviderDisplayName } from '~/config/provider-config'
+import { useResource } from '~/lib/use-resource'
+import {
+  Actions,
+  LoadState,
+  ModelLink,
+  PageHeader,
+  ProviderBadge,
+  providers,
+  SearchBox,
+} from '../common'
+import { Button } from '../../ui/button'
+import { ConfirmDialog } from '../../ui/confirm-dialog'
+import { DeleteConfirmationDialog } from '../backends/delete-confirmation-dialog'
+import { ConnectionDialog } from './connection-dialog'
 
-export function ConnectionsPanel({ api }: { api: ReturnType<typeof useAdminApi> }) {
-  const [connections, setConnections] = React.useState<Connection[]>([]);
-  const [models, setModels] = React.useState<ModelConfig[]>([]);
-  const [addConnectionOpen, setAddConnectionOpen] = React.useState(false);
-  const [editingConnection, setEditingConnection] = React.useState<Connection | null>(null);
-  const [deletingConnection, setDeletingConnection] = React.useState<Connection | null>(null);
-  const [deleteError, setDeleteError] = React.useState<string>();
+type Reference = { model: string; backendId: string }
+function References({ items }: { items: Reference[] }) {
+  if (!items.length) return <span className="hint">未引用</span>
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {items.map(({ model, backendId }) => (
+        <ModelLink key={JSON.stringify([model, backendId])} model={model}>
+          {model}/{backendId}
+        </ModelLink>
+      ))}
+    </div>
+  )
+}
 
-  const [listState, load] = useAsyncFn(async () => {
-    const [connectionsData, modelsData] = await Promise.all([api.listConnections(), api.listModels()]);
-    setConnections(connectionsData);
-    setModels(modelsData);
-  }, [api]);
+export function ConnectionsPanel({ api }: { api: AdminApi }) {
+  const [query, setQuery] = useState('')
+  const [provider, setProvider] = useState<ProviderType | ''>('')
+  const [editing, setEditing] = useState<Connection | 'new' | null>(null)
+  const [deleting, setDeleting] = useState<Connection | null>(null)
+  const resource = useResource(
+    useCallback(async () => {
+      const [connections, models] = await Promise.all([api.listConnections(), api.listModels()])
+      const references = new Map<string, Reference[]>()
+      for (const model of models) {
+        for (const backend of model.backends) {
+          if (!backend.connectionId) continue
+          const refs = references.get(backend.connectionId) ?? []
+          refs.push({ model: model.model, backendId: backend.id })
+          references.set(backend.connectionId, refs)
+        }
+      }
+      return { connections, references }
+    }, [api])
+  )
+  const refs = (id: string) => resource.data?.references.get(id) ?? []
+  const keyword = query.trim().toLowerCase()
+  const filtered = resource.data?.connections.filter(
+    (c) =>
+      (!provider || provider === c.provider) &&
+      [
+        c.id,
+        c.name,
+        getConnectionConfigDisplay(c),
+        ...refs(c.id).map((r) => `${r.model}/${r.backendId}`),
+      ].some((v) => v.toLowerCase().includes(keyword))
+  )
 
-  const [deleteState, deleteConnection] = useAsyncFn(async (id: string) => {
-    setDeleteError(undefined);
-    try {
-      await api.deleteConnection(id);
-      setDeletingConnection(null);
-      await load();
-    } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : 'Failed to delete connection');
-    }
-  }, [api, load]);
-
-  React.useEffect(() => {
-    load();
-  }, []);
-
-  const references = new Map<string, string[]>();
-  for (const model of models) {
-    for (const backend of model.backends) {
-      if (!backend.connectionId) continue;
-      const items = references.get(backend.connectionId) ?? [];
-      items.push(`${model.model}/${backend.id}`);
-      references.set(backend.connectionId, items);
+  function fields(c: Connection) {
+    return {
+      identity: (
+        <div className="min-w-0 break-all font-medium">
+          {c.name || c.id}
+          {c.name && <div className="hint font-mono">{c.id}</div>}
+        </div>
+      ),
+      provider: <ProviderBadge provider={c.provider} />,
+      config: (
+        <div className="whitespace-normal break-all">
+          {getConnectionConfigDisplay(c)}
+          <div className="mt-1 flex items-center gap-1 text-xs text-success">
+            <ShieldCheck className="size-3.5" />
+            凭据已配置
+          </div>
+        </div>
+      ),
+      references: <References items={refs(c.id)} />,
+      actions: (
+        <Actions name={`连接 ${c.id}`} edit={() => setEditing(c)} remove={() => setDeleting(c)} />
+      ),
     }
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold">Connections</h2>
-        <Button onClick={() => setAddConnectionOpen(true)}>Add Connection</Button>
-      </div>
-      {listState.error && <p className="text-sm text-red-600" role="alert">{listState.error.message}</p>}
-      {listState.loading ? (
-        <p className="text-sm text-gray-500">Loading...</p>
-      ) : connections.length === 0 ? (
-        <p className="text-sm text-gray-500">No connections configured.</p>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name / ID</TableHead>
-              <TableHead>Provider</TableHead>
-              <TableHead>URL / Region</TableHead>
-              <TableHead>References</TableHead>
-              <TableHead>Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {connections.map((connection) => (
-              <TableRow key={connection.id}>
-                <TableCell className="text-sm">
-                  <div>{connection.name || connection.id}</div>
-                  {connection.name && <div className="font-mono text-xs text-gray-500">{connection.id}</div>}
-                </TableCell>
-                <TableCell>
-                  <span className={`px-2 py-0.5 rounded text-xs whitespace-nowrap ${getProviderBadgeClass(connection.provider)}`}>
-                    {getProviderDisplayName(connection.provider)}
-                  </span>
-                </TableCell>
-                <TableCell className="text-sm">
-                  {getConnectionConfigDisplay(connection)}
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1">
-                    {(references.get(connection.id) ?? []).map((reference) => (
-                      <span key={reference} className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded text-xs">{reference}</span>
-                    ))}
-                    {!references.has(connection.id) && <span className="text-sm text-gray-500">None</span>}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="inline-flex gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setEditingConnection(connection)}>Edit</Button>
-                    <Button variant="destructive" size="sm" onClick={() => {
-                      setDeleteError(undefined);
-                      setDeletingConnection(connection);
-                    }}>Delete</Button>
-                  </div>
-                </TableCell>
-              </TableRow>
+    <div className="space-y-5">
+      <PageHeader title="共享连接" subtitle="统一管理上游地址和凭据，供同一 Provider 的后端复用。">
+        <Button onClick={() => setEditing('new')}>
+          <Plus />
+          添加连接
+        </Button>
+      </PageHeader>
+      <LoadState {...resource} />
+      <section className="panel overflow-hidden">
+        <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center">
+          <SearchBox
+            value={query}
+            onChange={setQuery}
+            placeholder="搜索名称、ID、地址或引用"
+          />
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="筛选 Provider">
+            <button
+              className="chip lg:h-9"
+              aria-pressed={!provider}
+              onClick={() => setProvider('')}
+            >
+              全部
+            </button>
+            {providers.map((p) => (
+              <button
+                key={p}
+                className="chip lg:h-9"
+                aria-pressed={provider === p}
+                onClick={() => setProvider(p)}
+              >
+                {getProviderDisplayName(p)}
+              </button>
             ))}
-          </TableBody>
-        </Table>
-      )}
-      {addConnectionOpen && (
-        <ConnectionDialog open onOpenChange={setAddConnectionOpen} onSaved={load} />
-      )}
-      {editingConnection && (
+          </div>
+        </div>
+        {filtered &&
+          (filtered.length ? (
+            <>
+              <div className="hidden md:block">
+                <table className="data-table" aria-label="共享连接">
+                  <thead>
+                    <tr>
+                      <th className="w-[20%]">名称 / ID</th>
+                      <th className="w-32">Provider</th>
+                      <th className="w-[27%]">URL / Region</th>
+                      <th>引用后端</th>
+                      <th className="w-24 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.map((c) => {
+                      const row = fields(c)
+                      return (
+                        <tr key={c.id}>
+                          <td>{row.identity}</td>
+                          <td>{row.provider}</td>
+                          <td>{row.config}</td>
+                          <td>{row.references}</td>
+                          <td>{row.actions}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="divide-y md:hidden">
+                {filtered.map((c) => {
+                  const row = fields(c)
+                  return (
+                    <article key={c.id} className="mobile-row">
+                      <div className="flex items-center justify-between gap-2">
+                        {row.identity}
+                        {row.actions}
+                      </div>
+                      {row.provider}
+                      {row.config}
+                      <div className="space-y-1">
+                        <h3 className="hint">引用后端</h3>
+                        {row.references}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            </>
+          ) : (
+            <p className="p-8 text-center text-muted-foreground">
+              {resource.data?.connections.length ? '没有匹配的连接' : '尚未添加共享连接'}
+            </p>
+          ))}
+      </section>
+      {editing && (
         <ConnectionDialog
-          key={editingConnection.id}
-          open
-          connection={editingConnection}
-          onOpenChange={(value) => !value && setEditingConnection(null)}
-          onSaved={load}
+          connection={editing === 'new' ? undefined : editing}
+          references={editing === 'new' ? 0 : refs(editing.id).length}
+          onClose={() => setEditing(null)}
+          onSaved={resource.reload}
         />
       )}
-      <DeleteConfirmationDialog
-        open={!!deletingConnection}
-        onOpenChange={(value) => !value && setDeletingConnection(null)}
-        title="Delete Connection"
-        description={`This will permanently delete the connection "${deletingConnection?.id}".`}
-        expectedInput={deletingConnection?.id ?? ''}
-        onConfirm={() => deletingConnection && deleteConnection(deletingConnection.id)}
-        isDeleting={deleteState.loading}
-        error={deleteError}
-      />
+      {deleting &&
+        (refs(deleting.id).length ? (
+          <ConfirmDialog
+            title="无法删除连接"
+            description={`连接 ${deleting.id} 仍被 ${refs(deleting.id).length} 个后端引用。`}
+            onClose={() => setDeleting(null)}
+            disabled
+            onConfirm={async () => {}}
+            successMessage=""
+          >
+            <References items={refs(deleting.id)} />
+            <p className="text-warning">请先在模型后端中解除以上引用后再删除</p>
+          </ConfirmDialog>
+        ) : (
+          <DeleteConfirmationDialog
+            title="删除连接"
+            description="此连接目前未被引用。删除后将移除其上游地址和凭据。"
+            expectedInput={deleting.id}
+            onClose={() => setDeleting(null)}
+            onConfirm={async () => {
+              await api.deleteConnection(deleting.id)
+              void resource.reload()
+            }}
+          />
+        ))}
     </div>
-  );
+  )
 }

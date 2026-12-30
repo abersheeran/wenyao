@@ -3,9 +3,10 @@ import type { ModelConfig } from "~/apis";
 export function getModelSections<T extends Pick<ModelConfig, "model" | "group">>(models: T[]) {
   const groups = new Map<string, T[]>();
   for (const model of models) {
-    const items = groups.get(model.group) ?? [];
+    const group = model.group ?? "";
+    const items = groups.get(group) ?? [];
     items.push(model);
-    groups.set(model.group, items);
+    groups.set(group, items);
   }
   return [...groups].sort(([a], [b]) => {
     if (a === "") return 1;

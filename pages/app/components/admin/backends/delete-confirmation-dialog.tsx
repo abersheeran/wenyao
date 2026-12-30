@@ -1,95 +1,45 @@
-import * as React from "react";
-import { Button } from "../../ui/button";
-import Input from "../../ui/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "../../ui/dialog";
+import { useState } from 'react'
+import { ConfirmDialog } from '../../ui/confirm-dialog'
+import Input from '../../ui/input'
 
 export function DeleteConfirmationDialog({
-  open,
-  onOpenChange,
   title,
   description,
   expectedInput,
+  onClose,
   onConfirm,
-  isDeleting,
-  error,
 }: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  title: string;
-  description: string;
-  expectedInput: string;
-  onConfirm: () => void;
-  isDeleting?: boolean;
-  error?: string;
+  title: string
+  description: string
+  expectedInput: string
+  onClose: () => void
+  onConfirm: () => Promise<void>
 }) {
-  const [inputValue, setInputValue] = React.useState("");
-
-  // Reset input when dialog opens/closes
-  React.useEffect(() => {
-    if (!open) {
-      setInputValue("");
-    }
-  }, [open]);
-
-  const isValid = inputValue === expectedInput;
-
-  const handleConfirm = () => {
-    if (isValid && !isDeleting) {
-      onConfirm();
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && isValid) {
-      handleConfirm();
-    }
-  };
-
+  const [input, setInput] = useState('')
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
-          <div>
-            <label className="text-sm font-medium text-gray-700 mb-2 block">
-              Please type <span className="font-mono bg-gray-100 px-1 py-0.5 rounded">{expectedInput}</span> to confirm:
-            </label>
-            <Input
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={expectedInput}
-              autoFocus
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-              disabled={isDeleting}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleConfirm}
-              disabled={!isValid || isDeleting}
-            >
-              {isDeleting ? "Deleting..." : "Delete"}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
+    <ConfirmDialog
+      title={title}
+      description={description}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      disabled={!expectedInput || input !== expectedInput}
+      successMessage="已删除"
+    >
+      <div className="field">
+        <label htmlFor="delete-confirmation">
+          请输入完整标识{' '}
+          <code className="select-all break-all text-destructive">{expectedInput}</code> 确认删除
+        </label>
+        <Input
+          id="delete-confirmation"
+          required
+          autoComplete="off"
+          spellCheck={false}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <p className="hint">此操作无法撤销。</p>
+      </div>
+    </ConfirmDialog>
+  )
 }

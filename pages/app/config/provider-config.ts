@@ -28,14 +28,14 @@ export interface ProviderUIConfig {
 export const PROVIDER_UI_CONFIG: Record<ProviderType, ProviderUIConfig> = {
   openai: {
     displayName: 'OpenAI',
-    badgeClass: 'bg-emerald-100 text-emerald-800',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300',
     createDefaultConfig: () => ({ url: '', apiKey: '' }),
     getConfigDisplay: (config) => (config as OpenAIConfig).url,
     configField: 'openaiConfig',
   },
   bedrock: {
     displayName: 'AWS Bedrock',
-    badgeClass: 'bg-orange-100 text-orange-800',
+    badgeClass: 'border-orange-200 bg-orange-50 text-orange-800 dark:border-orange-400/25 dark:bg-orange-400/10 dark:text-orange-300',
     createDefaultConfig: () => ({
       region: 'us-east-1',
       accessKeyId: '',
@@ -46,7 +46,7 @@ export const PROVIDER_UI_CONFIG: Record<ProviderType, ProviderUIConfig> = {
   },
   jev: {
     displayName: 'Jev',
-    badgeClass: 'bg-violet-100 text-violet-800',
+    badgeClass: 'border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-400/25 dark:bg-violet-400/10 dark:text-violet-300',
     createDefaultConfig: () => ({ url: 'https://api.typesafe.ai', apiKey: '' }),
     getConfigDisplay: (config) => (config as JevConfig).url,
     configField: 'jevConfig',

@@ -1,168 +1,203 @@
-import * as React from "react";
-import useAsyncFn from 'react-use/lib/useAsyncFn';
-import { Button } from "../../ui/button";
-import Input from "../../ui/input";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../ui/select";
-import { useAdminApi, type Connection, type ProviderType, type OpenAIConfig, type BedrockConfig, type JevConfig } from "~/apis";
-import { createDefaultProviderConfig, getProviderConfig, getProviderDisplayName } from "../../../config/provider-config";
+import { useState } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
+import { useAdminApi, type Connection, type ProviderType } from '~/apis'
+import { createDefaultProviderConfig } from '~/config/provider-config'
+import { ProviderField } from '../common'
+import { Button } from '../../ui/button'
+import { FormDialog } from '../../ui/confirm-dialog'
+import { CopyButton, SecretInput } from '../../ui/secret'
+import Input from '../../ui/input'
 
-function createInitialForm(provider: ProviderType): Connection {
-  switch (provider) {
-    case 'openai':
-      return { id: '', name: '', provider, openaiConfig: createDefaultProviderConfig(provider) as OpenAIConfig };
+function savedConfig(connection: Connection) {
+  switch (connection.provider) {
     case 'bedrock':
-      return { id: '', name: '', provider, bedrockConfig: createDefaultProviderConfig(provider) as BedrockConfig };
+      return connection.bedrockConfig
     case 'jev':
-      return { id: '', name: '', provider, jevConfig: createDefaultProviderConfig(provider) as JevConfig };
+      return connection.jevConfig
+    case 'openai':
+      return connection.openaiConfig
   }
 }
 
-export function ConnectionDialog({ open, onOpenChange, connection, onSaved }: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  connection?: Connection;
-  onSaved: () => void;
+export function ConnectionDialog({
+  connection,
+  references,
+  onClose,
+  onSaved,
+}: {
+  connection?: Connection
+  references: number
+  onClose: () => void
+  onSaved: () => void
 }) {
-  const api = useAdminApi();
-  const [form, setForm] = React.useState<Connection>(() => connection ?? createInitialForm('openai'));
-  const httpConfig = 'openaiConfig' in form ? form.openaiConfig : 'jevConfig' in form ? form.jevConfig : undefined;
+  const api = useAdminApi()
+  const [provider, setProvider] = useState<ProviderType>(connection?.provider ?? 'openai')
+  const [showSaved, setShowSaved] = useState(false)
+  const [secret, setSecret] = useState('')
+  const config = connection ? savedConfig(connection) : createDefaultProviderConfig(provider)
+  const current = 'url' in config ? config.apiKey : config.secretAccessKey
 
-  const updateHttpConfig = (updates: Partial<OpenAIConfig>) => {
-    if (form.provider === 'bedrock') return;
-    const { configField } = getProviderConfig(form.provider);
-    setForm({ ...form, [configField]: { ...httpConfig, ...updates } });
-  };
-
-  const [submitState, submit] = useAsyncFn(async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (connection) {
-      const { id, provider: _provider, ...updates } = form;
-      await api.updateConnection(id, updates);
+  async function save(form: FormData) {
+    const id = connection?.id ?? String(form.get('id'))
+    const name = String(form.get('name')).trim()
+    const replacement = secret.trim()
+    const key = replacement || current
+    if (!key) throw new Error('请输入有效密钥。')
+    if ('region' in config) {
+      const region = String(form.get('region')).trim()
+      const accessKeyId = String(form.get('accessKeyId')).trim()
+      const bedrockConfig = { region, accessKeyId, secretAccessKey: key }
+      if (!connection) await api.createConnection({ id, name, provider: 'bedrock', bedrockConfig })
+      else if (!replacement && region === config.region && accessKeyId === config.accessKeyId)
+        await api.updateConnection(id, { name })
+      else await api.updateConnection(id, { name, bedrockConfig })
     } else {
-      await api.createConnection(form);
+      const url = String(form.get('url')).trim()
+      const value = { url, apiKey: key }
+      if (!connection) {
+        await api.createConnection(
+          provider === 'jev'
+            ? { id, name, provider, jevConfig: value }
+            : { id, name, provider: 'openai', openaiConfig: value }
+        )
+      } else if (!replacement && url === config.url) await api.updateConnection(id, { name })
+      else
+        await api.updateConnection(
+          id,
+          provider === 'jev' ? { name, jevConfig: value } : { name, openaiConfig: value }
+        )
     }
-    onOpenChange(false);
-    onSaved();
-  }, [api, connection, form, onOpenChange, onSaved]);
+    onSaved()
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{connection ? 'Edit Connection' : 'Add Connection'}</DialogTitle>
-          <DialogDescription>Shared upstream configuration for backends using this provider.</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-3" onSubmit={submit}>
-          {submitState.error && <p className="text-sm text-red-600" role="alert">{submitState.error.message}</p>}
-          <div>
-            <label htmlFor="connection-id" className="block text-sm mb-1">Connection ID</label>
+    <FormDialog
+      title={connection ? '编辑连接' : '添加连接'}
+      description={
+        references
+          ? `此连接正被 ${references} 个后端引用，修改后最多 10 秒内对所有引用后端生效`
+          : '同一 Provider 的多个后端可共用此连接。'
+      }
+      confirmLabel={connection ? '保存' : '添加连接'}
+      onConfirm={save}
+      successMessage={connection ? '连接已更新' : '已添加连接'}
+      onClose={onClose}
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="field">
+          <label htmlFor="connection-id">连接 ID</label>
+          <Input
+            id="connection-id"
+            name="id"
+            required
+            pattern={'[A-Za-z0-9._\\-]+'}
+            defaultValue={connection?.id}
+            disabled={!!connection}
+            className="font-mono"
+          />
+          {!connection && <p className="hint">仅限字母、数字、点、下划线和连字符</p>}
+        </div>
+        <ProviderField
+          value={provider}
+          onChange={(value) => {
+            setProvider(value)
+            setSecret('')
+          }}
+          disabled={!!connection}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="connection-name">名称（可选）</label>
+        <Input
+          id="connection-name"
+          name="name"
+          defaultValue={connection?.name}
+          placeholder="留空时显示连接 ID"
+        />
+      </div>
+      <div className="field-group" key={provider}>
+        {'region' in config ? (
+          <>
+            <div className="field">
+              <label htmlFor="connection-region">AWS Region</label>
+              <Input required name="region" id="connection-region" defaultValue={config.region} />
+            </div>
+            <div className="field">
+              <label htmlFor="connection-access-key">Access Key ID</label>
+              <Input
+                required
+                name="accessKeyId"
+                id="connection-access-key"
+                defaultValue={config.accessKeyId}
+                autoComplete="off"
+              />
+            </div>
+          </>
+        ) : (
+          <div className="field">
+            <label htmlFor="connection-url">URL</label>
             <Input
-              id="connection-id"
               required
-              pattern={"[A-Za-z0-9._\\-]+"}
-              value={form.id}
-              disabled={!!connection}
-              onChange={(e) => setForm({ ...form, id: e.target.value })}
-              className="font-mono text-sm"
+              name="url"
+              id="connection-url"
+              type="url"
+              defaultValue={config.url}
+              placeholder="https://api.openai.com/v1"
             />
-            <p className="text-xs text-gray-500 mt-1">
-              {connection ? 'ID cannot be changed.' : 'Use letters, numbers, dots, underscores or hyphens.'}
-            </p>
+            {provider === 'jev' && (
+              <p className="hint">
+                使用 OpenRouter 时请填写 https://openrouter.ai/api/，末尾的 / 不可省略。
+              </p>
+            )}
           </div>
-          <div>
-            <label htmlFor="connection-name" className="block text-sm mb-1">Name (optional)</label>
-            <Input
-              id="connection-name"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Defaults to connection ID"
-            />
-          </div>
-          <div>
-            <label htmlFor="connection-provider" className="block text-sm mb-1">Provider</label>
-            <Select
-              value={form.provider}
-              disabled={!!connection}
-              onValueChange={(value: ProviderType) => setForm({ ...createInitialForm(value), id: form.id, name: form.name })}
-            >
-              <SelectTrigger id="connection-provider" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="openai">{getProviderDisplayName('openai')}</SelectItem>
-                <SelectItem value="bedrock">{getProviderDisplayName('bedrock')}</SelectItem>
-                <SelectItem value="jev">{getProviderDisplayName('jev')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {form.provider !== 'bedrock' ? (
+        )}
+        <div className="field">
+          <label htmlFor="connection-secret">
+            {provider === 'bedrock' ? 'Secret Access Key' : 'API Key'}
+          </label>
+          <SecretInput
+            id="connection-secret"
+            required={!connection}
+            placeholder={connection ? '留空保持当前密钥不变，输入新值可轮换' : '请输入密钥'}
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+          />
+          {connection && (
             <>
-              <div>
-                <label htmlFor="connection-url" className="block text-sm mb-1">URL</label>
-                <Input
-                  id="connection-url"
-                  required
-                  type="url"
-                  value={httpConfig?.url}
-                  onChange={(e) => updateHttpConfig({ url: e.target.value })}
-                  placeholder={form.provider === 'jev' ? 'https://api.typesafe.ai' : 'https://api.openai.com/v1'}
-                />
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="hint">
+                  {secret.trim() ? '保存后将轮换密钥' : '当前密钥已保存（未修改）'}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={showSaved}
+                  onClick={() => setShowSaved(!showSaved)}
+                >
+                  {showSaved ? (
+                    <>
+                      <EyeOff />
+                      隐藏当前密钥
+                    </>
+                  ) : (
+                    <>
+                      <Eye />
+                      查看当前密钥
+                    </>
+                  )}
+                </Button>
               </div>
-              <div>
-                <label htmlFor="connection-api-key" className="block text-sm mb-1">API Key</label>
-                <Input
-                  id="connection-api-key"
-                  required
-                  type="password"
-                  value={httpConfig?.apiKey}
-                  onChange={(e) => updateHttpConfig({ apiKey: e.target.value })}
-                  placeholder="sk-..."
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <label htmlFor="connection-region" className="block text-sm mb-1">AWS Region</label>
-                <Input
-                  id="connection-region"
-                  required
-                  value={form.bedrockConfig.region}
-                  onChange={(e) => setForm({ ...form, bedrockConfig: { ...form.bedrockConfig, region: e.target.value } })}
-                  placeholder="us-east-1"
-                />
-              </div>
-              <div>
-                <label htmlFor="connection-access-key" className="block text-sm mb-1">Access Key ID</label>
-                <Input
-                  id="connection-access-key"
-                  required
-                  value={form.bedrockConfig.accessKeyId}
-                  onChange={(e) => setForm({ ...form, bedrockConfig: { ...form.bedrockConfig, accessKeyId: e.target.value } })}
-                  placeholder="AKIAIOSFODNN7EXAMPLE"
-                />
-              </div>
-              <div>
-                <label htmlFor="connection-secret-key" className="block text-sm mb-1">Secret Access Key</label>
-                <Input
-                  id="connection-secret-key"
-                  required
-                  type="password"
-                  value={form.bedrockConfig.secretAccessKey}
-                  onChange={(e) => setForm({ ...form, bedrockConfig: { ...form.bedrockConfig, secretAccessKey: e.target.value } })}
-                />
-              </div>
+              {showSaved && (
+                <div className="flex items-center gap-2 rounded-md border bg-card p-2">
+                  <code className="min-w-0 flex-1 break-all text-xs">{current}</code>
+                  <CopyButton value={current} />
+                </div>
+              )}
             </>
           )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitState.loading}>
-              {submitState.loading ? 'Saving...' : connection ? 'Save' : 'Create'}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
+        </div>
+      </div>
+    </FormDialog>
+  )
 }
