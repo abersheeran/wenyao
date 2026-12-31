@@ -5,9 +5,7 @@ import {
   buildTimeTicks,
   formatAxisCount,
   formatAxisDuration,
-  formatDuration,
   niceLinearTicks,
-  tickTime,
   TTFT_SPIKE_MS,
   type ComparedSeries,
   type ScopeBucket,
@@ -94,8 +92,14 @@ export function plotData(
     : samples.length % 2
       ? samples[mid]
       : (samples[mid - 1] + samples[mid]) / 2
-  const peaks = scope.map((b, i) =>
-    comparing ? Math.max(0, ...latency.map((t) => t.values[i] ?? 0)) : (b.maxPeak ?? 0)
+  const scopePeaks = scope.map((b) => b.maxPeak)
+  const validTtftBuckets = present(scopePeaks).length
+  const spikeBuckets = scopePeaks.filter((v) => v !== null && v >= TTFT_SPIKE_MS).length
+  const sustainedSpikes =
+    spikeBuckets > 6 ||
+    (validTtftBuckets > 0 && spikeBuckets > Math.max(4, Math.floor(validTtftBuckets * 0.15)))
+  const peaks = scopePeaks.map((peak, i) =>
+    comparing ? Math.max(0, ...latency.map((t) => t.values[i] ?? 0)) : (peak ?? 0)
   )
   const maximum = Math.max(0, ...peaks)
   const peakIndex = maximum >= TTFT_SPIKE_MS ? peaks.indexOf(maximum) : null
@@ -147,6 +151,7 @@ export function plotData(
     maxLatency,
     minLatency,
     autoScale,
+    sustainedSpikes,
     peakIndex,
     maximum,
     incident,
@@ -274,21 +279,85 @@ function Dot({ x, y, color, r = 4 }: { x: number; y: number; color: string; r?: 
   return <circle cx={x} cy={y} r={r} fill={color} stroke={card} strokeWidth={r < 3 ? 1 : 2} />
 }
 
+function Ring({
+  x,
+  y,
+  color = red,
+  r = 3.5,
+}: {
+  x: number
+  y: number
+  color?: string
+  r?: number
+}) {
+  return <circle cx={x} cy={y} r={r} fill={card} stroke={color} strokeWidth={2} />
+}
+
 function rateMarker(value: number) {
   return value < 95 ? red : value < 99 ? warning : undefined
 }
 
-function Curve({
-  trace,
-  layout,
-  band,
-  mark,
-}: {
-  trace: Trace
-  layout: Layout
-  band: Band
-  mark?: (n: number) => string | undefined
-}) {
+function buildThresholdPaths(values: Trace['values'], xAt: Layout['xAt'], yAt: Band['yAt']) {
+  const paths = { [blue]: '', [warning]: '', [red]: '' }
+  let lastColor: string | undefined
+  for (let i = 1; i < values.length; i++) {
+    const v0 = values[i - 1]
+    const v1 = values[i]
+    if (v0 === null || v1 === null) {
+      lastColor = undefined
+      continue
+    }
+    const x0 = xAt(i - 1)
+    const x1 = xAt(i)
+    const thresholds = v0 < v1 ? [95, 99] : [99, 95]
+    const crossings = thresholds.filter((v) => v > Math.min(v0, v1) && v < Math.max(v0, v1))
+    let from = v0
+    let x = x0
+    for (const to of [...crossings, v1]) {
+      // The midpoint selects the interior zone even when an endpoint is exactly 95 or 99.
+      const color = rateMarker((from + to) / 2) ?? blue
+      const endX = to === v1 ? x1 : x0 + ((to - v0) / (v1 - v0)) * (x1 - x0)
+      if (lastColor !== color) paths[color] += `M${x},${yAt(from)}`
+      paths[color] += `L${endX},${yAt(to)}`
+      lastColor = color
+      from = to
+      x = endX
+    }
+  }
+  return paths
+}
+
+function RateCurve({ values, layout }: { values: Trace['values']; layout: Layout }) {
+  const {
+    xAt,
+    rate: { yAt },
+    slotStep,
+  } = layout
+  const paths = buildThresholdPaths(values, xAt, yAt)
+  const anomalies = present(values).filter((v) => v < 99)
+  const worst = values.indexOf(Math.min(...anomalies))
+  return (
+    <g fill="none" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
+      {Object.entries(paths).map(([color, path]) => (
+        <path key={color} d={path} stroke={color} />
+      ))}
+      {values.map((v, i) => {
+        if (v === null) return null
+        const left = values[i - 1]
+        const right = values[i + 1]
+        const color = rateMarker(v) ?? blue
+        if (left == null && right == null)
+          return <Dot key={i} x={xAt(i)} y={yAt(v)} color={color} r={slotStep < 3 ? 2.5 : 3.5} />
+        if (i === worst) return <Ring key={i} x={xAt(i)} y={yAt(v)} color={color} />
+        if (anomalies.length <= 8 && v < 99 && (left ?? 0) >= 99 && (right ?? 0) >= 99)
+          return <Dot key={i} x={xAt(i)} y={yAt(v)} color={color} r={slotStep < 3 ? 1.8 : 2.5} />
+        return null
+      })}
+    </g>
+  )
+}
+
+function Curve({ trace, layout, band }: { trace: Trace; layout: Layout; band: Band }) {
   const { values, color, dash, width, opacity } = trace
   const { path, isolated } = buildHonestPath(values, layout.xAt, band.yAt)
   const markR = layout.slotStep < 3 ? 2 : layout.slotStep < 6 ? 3 : 4
@@ -303,18 +372,9 @@ function Curve({
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {isolated.map(
-        ({ index, x, y, value }) =>
-          !mark?.(value) && <Dot key={index} x={x} y={y} color={color} r={markR} />
-      )}
-      {mark &&
-        values.map((v, i) => {
-          const tone = v === null ? undefined : mark(v)
-          return (
-            tone &&
-            v !== null && <Dot key={i} x={layout.xAt(i)} y={band.yAt(v)} color={tone} r={markR} />
-          )
-        })}
+      {isolated.map(({ index, x, y }) => (
+        <Dot key={index} x={x} y={y} color={color} r={markR} />
+      ))}
     </g>
   )
 }
@@ -322,24 +382,23 @@ function Curve({
 function Requests({ data, layout }: { data: Plot; layout: Layout }) {
   const { requests: axis, xAt, barWidth } = layout
   if (data.compared.length)
-    return data.requests.map((trace, k) => (
-      <g key={trace.color}>
-        <Curve trace={trace} layout={layout} band={axis} />
-        {data.compared[k].item.buckets.map(
-          (b, i) =>
-            b.present &&
-            b.failed > 0 && (
-              <Dot
-                key={b.time}
-                x={xAt(i)}
-                y={Math.max(axis.top + 3, axis.yAt(b.requests) - 5)}
-                color={red}
-                r={3}
-              />
+    return data.requests.map((trace, k) => {
+      const { buckets } = data.compared[k].item
+      const failures = buckets.flatMap((b, i) => (b.present && b.failed > 0 ? [i] : []))
+      return (
+        <g key={trace.color}>
+          <Curve trace={trace} layout={layout} band={axis} />
+          {failures.map((i) => {
+            const y = Math.max(axis.top + 3, axis.yAt(buckets[i].requests) - 5)
+            return failures.length > 12 ? (
+              <circle key={i} cx={xAt(i)} cy={y} r={1.6} fill={red} fillOpacity={0.8} />
+            ) : (
+              <Dot key={i} x={xAt(i)} y={y} color={red} r={3} />
             )
-        )}
-      </g>
-    ))
+          })}
+        </g>
+      )
+    })
   return data.scope.map((b, i) => {
     if (!b.requests) return null
     const height = Math.max(1.5, axis.bottom - axis.yAt(b.requests))
@@ -386,28 +445,58 @@ function Requests({ data, layout }: { data: Plot; layout: Layout }) {
   })
 }
 
+function peakEnvelope(scope: ScopeBucket[], xAt: Layout['xAt'], yAt: Band['yAt']) {
+  let path = ''
+  const peaks: string[] = []
+  const means: string[] = []
+  scope.forEach((b, i) => {
+    if (b.maxPeak === null) return
+    const x = xAt(i)
+    peaks.push(`${x},${yAt(b.maxPeak)}`)
+    means.push(`${x},${yAt(Math.max(b.streamingMean ?? 0, b.nonStreamingMean ?? 0))}`)
+    if (scope[i + 1]?.maxPeak != null) return
+    // Close each run along the higher mean before the next gap.
+    if (peaks.length > 1) path += `M${peaks.join('L')}L${means.reverse().join('L')}Z`
+    peaks.length = 0
+    means.length = 0
+  })
+  return path
+}
+
 function Spikes({ data, layout }: { data: Plot; layout: Layout }) {
-  const { xAt, latency, left, right, plotW } = layout
-  const spikeXs = data.scope
-    .map((entry, idx) =>
-      entry.maxPeak !== null && entry.maxPeak >= TTFT_SPIKE_MS ? xAt(idx) : null
+  const { xAt, latency } = layout
+  if (data.sustainedSpikes) {
+    const { path, isolated } = buildHonestPath(
+      data.scope.map((b) => b.maxPeak),
+      xAt,
+      latency.yAt
     )
-    .filter((v): v is number => v !== null)
+    return (
+      <g>
+        <path d={peakEnvelope(data.scope, xAt, latency.yAt)} fill={red} fillOpacity={0.07} />
+        <path
+          d={path}
+          fill="none"
+          stroke={red}
+          strokeOpacity={0.62}
+          strokeWidth={1.35}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {isolated.map(({ index, x, y }) => (
+          <Dot key={index} x={x} y={y} color={red} r={2.5} />
+        ))}
+        {data.peakIndex !== null && (
+          <Ring x={xAt(data.peakIndex)} y={latency.yAt(data.maximum)} r={4} />
+        )}
+      </g>
+    )
+  }
   return data.scope.map((b, i) => {
     if (b.maxPeak === null || b.maxPeak < TTFT_SPIKE_MS) return null
     const x = xAt(i),
       y = latency.yAt(b.maxPeak)
     const mean = b.maxPeak === b.streamingPeak ? b.streamingMean : b.nonStreamingMean
-    const label = `桶均最高 ${formatDuration(b.maxPeak)} · ${tickTime(b.time, layout.dated)}`
-    const w = Math.max(138, Math.ceil(label.length * 7.6) + 20)
-    const rightStart = x + 17
-    const rightBlocked =
-      rightStart + w > right ||
-      spikeXs.some(
-        (sx) => Math.abs(sx - x) > 1 && sx >= rightStart - 10 && sx <= rightStart + w + 10
-      )
-    const leftStart = x - 17 - w
-    const pillX = rightBlocked && leftStart >= left ? leftStart : Math.min(right - w, rightStart)
     return (
       <g key={b.time}>
         <line
@@ -416,18 +505,10 @@ function Spikes({ data, layout }: { data: Plot; layout: Layout }) {
           y1={latency.yAt(mean!)}
           y2={y}
           stroke={red}
-          strokeOpacity={0.55}
-          strokeWidth={1.5}
+          strokeOpacity={0.48}
+          strokeWidth={1.35}
         />
-        <circle cx={x} cy={y} r={4} fill={card} stroke={red} strokeWidth={2} />
-        {plotW >= 460 && data.peakIndex === i && (
-          <g transform={`translate(${Math.max(left, pillX)},${Math.max(latency.top, y - 11)})`}>
-            <rect width={w} height={22} rx={11} fill={card} stroke={red} strokeOpacity={0.45} />
-            <text x={w / 2} y={15} fill={red} textAnchor="middle" fontWeight={500} fontSize={12}>
-              {label}
-            </text>
-          </g>
-        )}
+        <circle cx={x} cy={y} r={3.5} fill={card} stroke={red} strokeWidth={1.8} />
       </g>
     )
   })
@@ -500,28 +581,21 @@ export const PlotBands = memo(function PlotBands({
           band={rate}
         />
       )}
-      {data.rates.map((t) => (
-        <Curve
-          key={t.color}
-          trace={t}
-          layout={layout}
-          band={rate}
-          mark={comparing ? undefined : rateMarker}
-        />
-      ))}
+      {comparing ? (
+        data.rates.map((t) => <Curve key={t.color} trace={t} layout={layout} band={rate} />)
+      ) : (
+        <RateCurve values={data.weighted} layout={layout} />
+      )}
       {data.previewRates.length > 0 && (
         <Curve trace={{ ...previewStyle, values: data.previewRates }} layout={layout} band={rate} />
       )}
       {[...data.latency, ...data.previewLatency].map((t, i) => (
-        <Curve
-          key={i}
-          trace={t}
-          layout={layout}
-          band={latency}
-          mark={single ? (n) => (n >= TTFT_SPIKE_MS ? red : undefined) : undefined}
-        />
+        <Curve key={i} trace={t} layout={layout} band={latency} />
       ))}
       {!comparing && !single && <Spikes data={data} layout={layout} />}
+      {single && data.peakIndex !== null && (
+        <Ring x={xAt(data.peakIndex)} y={latency.yAt(data.maximum)} />
+      )}
       {!data.maxLatency && (
         <text
           x={(left + right) / 2}
@@ -545,9 +619,20 @@ export const PlotBands = memo(function PlotBands({
   )
 })
 
-export function Crosshair({ data, layout, index }: { data: Plot; layout: Layout; index: number }) {
+export function Crosshair({
+  data,
+  layout,
+  single,
+  index,
+}: {
+  data: Plot
+  layout: Layout
+  single: boolean
+  index: number
+}) {
   const { requests, rate, latency } = layout
   const x = layout.xAt(index)
+  const peak = data.scope[index].maxPeak
   const bands = [
     [requests, data.requests],
     [rate, data.rates],
@@ -583,6 +668,9 @@ export function Crosshair({ data, layout, index }: { data: Plot; layout: Layout;
             />
           )
         })
+      )}
+      {!data.compared.length && !single && peak !== null && peak >= TTFT_SPIKE_MS && (
+        <Ring x={x} y={latency.yAt(peak)} />
       )}
     </g>
   )

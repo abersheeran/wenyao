@@ -158,9 +158,12 @@ function BandHeaders({
     'pointer-events-none absolute inset-x-3 flex h-7 items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground'
   const heading = 'shrink-0 font-semibold text-foreground'
   const streamSuffix = single || narrow ? '' : '均值'
+  const showTrajectory = !comparing && !single && data.sustainedSpikes
+  const peakInHeader = layout.width >= 600
+  const compactLegend = showTrajectory && layout.width < (peakInHeader ? 680 : 460)
   const peak =
     data.peakIndex === null ? null : (
-      <span className="shrink-0 rounded-full bg-destructive/5 px-2 py-0.5 font-medium text-destructive">
+      <span className="shrink-0 rounded-full bg-destructive/5 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-destructive">
         桶均最高 {formatDuration(data.maximum)} ·{' '}
         {tickTime(data.scope[data.peakIndex].time, layout.dated)}
       </span>
@@ -208,7 +211,7 @@ function BandHeaders({
             onChange={onStream}
           />
         ) : (
-          <div className="flex items-center gap-2">
+          <div className={`flex items-center ${compactLegend ? 'gap-1 text-[11px]' : 'gap-2'}`}>
             <span className="flex items-center gap-1">
               <span className="w-3 border-t-2 border-[var(--viz-1)]" />
               流式{streamSuffix}
@@ -217,10 +220,19 @@ function BandHeaders({
               <span className="w-3 border-t-2 border-dashed border-[var(--viz-2)]" />
               非流式{streamSuffix}
             </span>
+            {showTrajectory && (
+              <span
+                className="pointer-events-auto flex items-center gap-1"
+                title="各后端同一时间桶 TTFT 均值的最大值轨迹"
+              >
+                <span className="w-3 border-t-[1.5px] border-destructive/70" />
+                {narrow ? '峰值' : '单桶最高'}
+              </span>
+            )}
           </div>
         )}
         <div className="ml-auto flex items-center gap-1.5">
-          {layout.plotW >= 460 && (comparing || single) && peak}
+          {peakInHeader && peak}
           <Segments<Scale>
             label="TTFT 刻度"
             value={scale}
@@ -232,7 +244,7 @@ function BandHeaders({
           />
         </div>
       </div>
-      {layout.plotW < 460 && peak && <div className="flex justify-end px-3 pb-2">{peak}</div>}
+      {!peakInHeader && peak && <div className="flex justify-end px-3 pb-2">{peak}</div>}
     </>
   )
 }
@@ -359,7 +371,9 @@ export function TelemetryStack(props: Props) {
             左右方向键逐桶查看，Home 和 End 跳至首尾，Enter 锁定，再按一次解锁，Esc 取消。
           </desc>
           <PlotBands data={data} layout={layout} single={single} />
-          {activeIndex !== null && <Crosshair data={data} layout={layout} index={activeIndex} />}
+          {activeIndex !== null && (
+            <Crosshair data={data} layout={layout} single={single} index={activeIndex} />
+          )}
           <rect
             x={layout.left}
             width={layout.plotW}

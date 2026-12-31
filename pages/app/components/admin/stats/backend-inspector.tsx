@@ -20,21 +20,27 @@ import {
 } from './series'
 
 const states = {
-  healthy: { label: '正常', color: 'var(--viz-1)', opacity: 0.32, height: 5 },
-  warning: { label: '<99%', color: 'var(--warning)', opacity: 1, height: 8 },
-  critical: { label: '<95%/尖峰', color: 'var(--destructive)', opacity: 1, height: 10 },
-  empty: { label: '无请求', color: 'var(--muted-foreground)', opacity: 0.14, height: 4 },
+  healthy: { label: '正常', color: 'var(--viz-1)', opacity: 0.28, height: 4 },
+  warning: { label: '<99%/慢', color: 'var(--warning)', opacity: 0.68, height: 6 },
+  critical: { label: '<95%', color: 'var(--destructive)', opacity: 0.48, height: 6 },
+  empty: { label: '无请求', color: 'var(--muted-foreground)', opacity: 0.14, height: 2.5 },
 }
+const below80 = { ...states.critical, opacity: 0.68, height: 8 }
+const below50 = { ...states.critical, opacity: 0.88, height: 10 }
 
 function status({ rate, streaming, nonStreaming }: Bucket) {
   if (rate === null) return states.empty
-  if (rate < 95 || (streaming ?? 0) >= TTFT_SPIKE_MS || (nonStreaming ?? 0) >= TTFT_SPIKE_MS)
-    return states.critical
-  return rate < 99 ? states.warning : states.healthy
+  if (rate < 50) return below50
+  if (rate < 80) return below80
+  if (rate < 95) return states.critical
+  if (rate < 99 || Math.max(streaming ?? 0, nonStreaming ?? 0) >= TTFT_SPIKE_MS)
+    return states.warning
+  return states.healthy
 }
 
 // Only the cursor moves during scrubbing. Keep the bucket cells stable.
 const RibbonCells = memo(function RibbonCells({ buckets }: { buckets: Bucket[] }) {
+  const gap = buckets.length > 120 ? 0.18 : 0.24
   return (
     <g>
       {buckets.map((b, i) => {
@@ -42,8 +48,8 @@ const RibbonCells = memo(function RibbonCells({ buckets }: { buckets: Bucket[] }
         return (
           <rect
             key={b.time}
-            x={i}
-            width={1}
+            x={i + gap / 2}
+            width={1 - gap}
             y={(10 - height) / 2}
             height={height}
             fill={color}
@@ -55,25 +61,31 @@ const RibbonCells = memo(function RibbonCells({ buckets }: { buckets: Bucket[] }
   )
 })
 
-function StatusPill({ item }: { item: Series }) {
+function StatusPills({ item }: { item: Series }) {
   const { rate, activeBuckets, maxTtft } = item.totals
   const spike = hasLatencySpike(item)
-  const label = spike
-    ? `尖峰 ${formatDuration(maxTtft)}`
-    : !isAnomaly(item) && isSparseSeries(item)
-      ? `稀疏 ${activeBuckets}桶`
-      : rate === null
-        ? '无请求'
-        : percent(rate)
-  const tone = spike
-    ? 'bg-destructive/10 text-destructive'
-    : isAnomaly(item)
-      ? rate !== null && rate < 95
-        ? 'bg-destructive/10 text-destructive'
-        : 'bg-warning/15 text-warning'
-      : 'bg-muted text-muted-foreground'
+  const sparse = !spike && !isAnomaly(item) && isSparseSeries(item)
+  const tone =
+    rate === null || rate >= 99
+      ? 'bg-muted text-muted-foreground'
+      : rate >= 95
+        ? 'bg-warning/15 text-warning'
+        : 'bg-destructive/10 text-destructive'
   return (
-    <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium ${tone}`}>{label}</span>
+    <>
+      <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium ${tone}`}>
+        {rate === null ? '无请求' : percent(rate)}
+        {sparse && ` · 稀疏 ${activeBuckets}桶`}
+      </span>
+      {spike && (
+        <span
+          className="shrink-0 rounded-md bg-destructive/8 px-1.5 py-0.5 text-[11px] font-medium text-destructive"
+          title={`单桶 TTFT 均值最高 ${formatDuration(maxTtft)}`}
+        >
+          峰 {formatDuration(maxTtft)}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -162,9 +174,12 @@ export function BackendInspector({
         </div>
       </header>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y bg-muted/35 px-3 py-1.5 text-muted-foreground">
-        {Object.values(states).map(({ label, color, opacity }) => (
+        {Object.values(states).map(({ label, color, opacity, height }) => (
           <span key={label} className="inline-flex items-center gap-1">
-            <span className="h-1.5 w-2.5 rounded-sm" style={{ backgroundColor: color, opacity }} />
+            <span
+              className="w-2.5 rounded-sm"
+              style={{ backgroundColor: color, opacity, height }}
+            />
             {label}
           </span>
         ))}
@@ -223,8 +238,8 @@ export function BackendInspector({
                 >
                   <span className="flex w-full items-center justify-between gap-2">
                     <MiddleTruncate text={item.model} className="text-[13px] font-medium" />
-                    <span className="inline-flex shrink-0 items-center gap-1">
-                      <StatusPill item={item} />
+                    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                      <StatusPills item={item} />
                       <ChevronRight className="size-3.5 text-muted-foreground/45 group-hover:text-foreground" />
                     </span>
                   </span>
