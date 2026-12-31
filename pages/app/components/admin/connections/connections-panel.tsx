@@ -6,7 +6,9 @@ import { useResource } from '~/lib/use-resource'
 import {
   Actions,
   LoadState,
+  MiddleTruncate,
   ModelLink,
+  ModelLinks,
   PageHeader,
   ProviderBadge,
   providers,
@@ -18,18 +20,6 @@ import { DeleteConfirmationDialog } from '../backends/delete-confirmation-dialog
 import { ConnectionDialog } from './connection-dialog'
 
 type Reference = { model: string; backendId: string }
-function References({ items }: { items: Reference[] }) {
-  if (!items.length) return <span className="hint">未引用</span>
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {items.map(({ model, backendId }) => (
-        <ModelLink key={JSON.stringify([model, backendId])} model={model}>
-          {model}/{backendId}
-        </ModelLink>
-      ))}
-    </div>
-  )
-}
 
 export function ConnectionsPanel({ api }: { api: AdminApi }) {
   const [query, setQuery] = useState('')
@@ -64,25 +54,26 @@ export function ConnectionsPanel({ api }: { api: AdminApi }) {
       ].some((v) => v.toLowerCase().includes(keyword))
   )
 
-  function fields(c: Connection) {
+  function fields(c: Connection, mobile = false) {
+    const display = (value: string) => (mobile ? value : <MiddleTruncate text={value} />)
     return {
       identity: (
         <div className="min-w-0 break-all font-medium">
-          {c.name || c.id}
-          {c.name && <div className="hint font-mono">{c.id}</div>}
+          {display(c.name || c.id)}
+          {c.name && <div className="hint font-mono">{display(c.id)}</div>}
         </div>
       ),
       provider: <ProviderBadge provider={c.provider} />,
       config: (
         <div className="whitespace-normal break-all">
-          {getConnectionConfigDisplay(c)}
+          {display(getConnectionConfigDisplay(c))}
           <div className="mt-1 flex items-center gap-1 text-xs text-success">
             <ShieldCheck className="size-3.5" />
             凭据已配置
           </div>
         </div>
       ),
-      references: <References items={refs(c.id)} />,
+      references: <ModelLinks references keyword={keyword} items={refs(c.id)} />,
       actions: (
         <Actions name={`连接 ${c.id}`} edit={() => setEditing(c)} remove={() => setDeleting(c)} />
       ),
@@ -100,11 +91,7 @@ export function ConnectionsPanel({ api }: { api: AdminApi }) {
       <LoadState {...resource} />
       <section className="panel overflow-hidden">
         <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center">
-          <SearchBox
-            value={query}
-            onChange={setQuery}
-            placeholder="搜索名称、ID、地址或引用"
-          />
+          <SearchBox value={query} onChange={setQuery} placeholder="搜索名称、ID、地址或引用" />
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="筛选 Provider">
             <button
               className="chip lg:h-9"
@@ -143,7 +130,7 @@ export function ConnectionsPanel({ api }: { api: AdminApi }) {
                     {filtered.map((c) => {
                       const row = fields(c)
                       return (
-                        <tr key={c.id}>
+                        <tr key={c.id} className="[&>td]:align-top">
                           <td>{row.identity}</td>
                           <td>{row.provider}</td>
                           <td>{row.config}</td>
@@ -157,7 +144,7 @@ export function ConnectionsPanel({ api }: { api: AdminApi }) {
               </div>
               <div className="divide-y md:hidden">
                 {filtered.map((c) => {
-                  const row = fields(c)
+                  const row = fields(c, true)
                   return (
                     <article key={c.id} className="mobile-row">
                       <div className="flex items-center justify-between gap-2">
@@ -199,7 +186,13 @@ export function ConnectionsPanel({ api }: { api: AdminApi }) {
             onConfirm={async () => {}}
             successMessage=""
           >
-            <References items={refs(deleting.id)} />
+            <div className="flex max-h-60 flex-wrap gap-1 overflow-y-auto">
+              {refs(deleting.id).map(({ model, backendId }) => (
+                <ModelLink key={JSON.stringify([model, backendId])} model={model}>
+                  {model}/{backendId}
+                </ModelLink>
+              ))}
+            </div>
             <p className="text-warning">请先在模型后端中解除以上引用后再删除</p>
           </ConfirmDialog>
         ) : (

@@ -3,7 +3,8 @@ import { Link, useSearchParams } from 'react-router'
 import { Search, TriangleAlert, X } from 'lucide-react'
 import type { Connection, ModelConfig } from '~/apis'
 import { Button } from '../../ui/button'
-import { ProviderBadge } from '../common'
+import { MiddleTruncate } from '../common'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import { modelStatus } from './model-status'
 import { cn } from '~/lib/utils'
 import Input from '../../ui/input'
@@ -22,6 +23,31 @@ interface ModelListProps {
   dialogOpen: boolean
 }
 
+function scrollRowIntoContainer(
+  list: HTMLElement,
+  item: HTMLElement,
+  align: 'center' | 'nearest',
+  topInset = 28
+) {
+  if (!list.clientHeight || list.scrollHeight <= list.clientHeight) return
+  const listRect = list.getBoundingClientRect()
+  const rowRect = item.getBoundingClientRect()
+  const above = rowRect.top < listRect.top + topInset
+  const below = rowRect.bottom > listRect.bottom
+  if (!above && !below) return
+  if (align === 'center' && (rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom)) {
+    const centerDelta =
+      rowRect.top +
+      rowRect.height / 2 -
+      (listRect.top + topInset + (listRect.height - topInset) / 2)
+    list.scrollTop = Math.max(0, list.scrollTop + centerDelta)
+  } else if (above) {
+    list.scrollTop = Math.max(0, list.scrollTop - (listRect.top + topInset - rowRect.top))
+  } else if (below) {
+    list.scrollTop += rowRect.bottom - listRect.bottom + 6
+  }
+}
+
 export function ModelList({
   models,
   currentGroup,
@@ -35,6 +61,7 @@ export function ModelList({
 }: ModelListProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const searchRef = React.useRef<HTMLInputElement>(null)
+  const listRef = React.useRef<HTMLDivElement>(null)
   const itemRefs = React.useRef(new Map<string, HTMLAnchorElement>())
   const [highlightedIndex, setHighlightedIndex] = React.useState(0)
   const [searchFocused, setSearchFocused] = React.useState(false)
@@ -68,6 +95,15 @@ export function ModelList({
       ? getModelSections(visibleModels)
       : [{ group: '', models: visibleModels }]
   const displayedModels = visibleSections.flatMap((section) => section.models)
+
+  const mixedProviders = new Set(displayedModels.map((model) => model.provider)).size > 1
+
+  React.useEffect(() => {
+    const item = selectedModel && itemRefs.current.get(selectedModel)
+    const list = listRef.current
+    if (!item || !list) return
+    scrollRowIntoContainer(list, item, 'center', hasGroups && currentGroup === null ? 28 : 6)
+  }, [selectedModel, displayedModels.length, currentGroup, hasGroups])
 
   React.useEffect(() => {
     setHighlightedIndex(0)
@@ -128,7 +164,11 @@ export function ModelList({
         )
       )
       setHighlightedIndex(nextIndex)
-      itemRefs.current.get(displayedModels[nextIndex].model)?.scrollIntoView({ block: 'nearest' })
+      const list = listRef.current
+      const item = itemRefs.current.get(displayedModels[nextIndex].model)
+      if (list && item) {
+        scrollRowIntoContainer(list, item, 'nearest', hasGroups && currentGroup === null ? 28 : 6)
+      }
     } else if (event.key === 'Enter') {
       event.preventDefault()
       const model = displayedModels[highlightedIndex] ?? displayedModels[0]
@@ -143,38 +183,6 @@ export function ModelList({
   return (
     <nav aria-label="模型列表" className="panel flex min-h-0 flex-col lg:h-full">
       <div className="shrink-0 space-y-2 border-b p-3">
-        {hasGroups && (
-          <div
-            role="group"
-            aria-label="模型分组"
-            className="flex max-h-[20dvh] flex-wrap gap-1 overflow-y-auto"
-          >
-            {[
-              { group: null, count: models.length },
-              ...sections.map((section) => ({
-                group: section.group,
-                count: section.models.length,
-              })),
-            ].map((option) => {
-              const next = new URLSearchParams(searchParams)
-              if (option.group === null) next.delete('group')
-              else next.set('group', option.group)
-              const selected = models.find((model) => model.model === searchParams.get('model'))
-              if (!selected || (option.group !== null && selected.group !== option.group))
-                next.delete('model')
-              return (
-                <Link
-                  key={option.group === null ? 'all' : `group:${option.group}`}
-                  to={{ search: next.size ? `?${next}` : '' }}
-                  aria-current={currentGroup === option.group ? 'true' : undefined}
-                  className="chip min-w-0"
-                >
-                  {option.group === null ? '全部' : option.group || '未分组'} · {option.count}
-                </Link>
-              )
-            })}
-          </div>
-        )}
         <div className="relative">
           <Search
             aria-hidden="true"
@@ -212,26 +220,58 @@ export function ModelList({
             </kbd>
           )}
         </div>
-        <div className="hint flex justify-between gap-1">
+        {hasGroups && (
+          <Select
+            value={currentGroup === null ? 'all' : `group:${currentGroup}`}
+            onValueChange={(value) => {
+              const group = value === 'all' ? null : value.slice(6)
+              const next = new URLSearchParams(searchParams)
+              if (group === null) next.delete('group')
+              else next.set('group', group)
+              const selected = models.find((model) => model.model === next.get('model'))
+              if (!selected || (group !== null && group !== selected.group)) next.delete('model')
+              setSearchParams(next)
+            }}
+          >
+            <SelectTrigger size="sm" aria-label="模型分组">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部 · {models.length}</SelectItem>
+              {sections.map((section) => (
+                <SelectItem key={section.group} value={`group:${section.group}`}>
+                  {section.group || '未分组'} · {section.models.length}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        <div className="hint flex flex-wrap justify-between gap-1">
           <span aria-live="polite">
             {visibleModels.length} / {groupModels.length} 个模型
           </span>
           <span id={helpId}>↑ ↓ 高亮 · Enter 选中</span>
         </div>
       </div>
-      <div className="min-h-0 p-3 lg:flex-1 lg:overflow-y-auto">
+      <div
+        ref={listRef}
+        className={cn(
+          'min-h-0 px-1.5 pb-1.5 lg:flex-1 lg:overflow-y-auto',
+          !(hasGroups && currentGroup === null) && 'pt-1.5'
+        )}
+      >
         {visibleModels.length === 0 ? (
           <p className="px-2 py-4 text-sm text-muted-foreground">没有匹配的模型</p>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-1">
             {visibleSections.map((section) => (
               <section key={section.group}>
                 {hasGroups && currentGroup === null && (
-                  <h3 className="break-all px-3 py-2 text-xs font-semibold text-muted-foreground">
+                  <h3 className="sticky top-0 z-10 truncate bg-card px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                     {section.group || '未分组'} ({section.models.length})
                   </h3>
                 )}
-                <ul className="space-y-1">
+                <ul>
                   {section.models.map((model) => {
                     const { primaryEligible, issues } = modelStatus(model, connections)
                     const warning = issues.map((issue) => issue.label).join(' · ')
@@ -248,54 +288,48 @@ export function ModelList({
                           }}
                           to={`?${nextParams.toString()}`}
                           aria-current={selected ? 'page' : undefined}
-                          title={warning || undefined}
+                          title={warning ? `${model.model} · ${warning}` : model.model}
                           className={cn(
-                            'block rounded-lg border border-transparent px-3 py-2.5 transition-colors hover:bg-muted/60',
+                            'relative flex min-w-0 items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1.5 leading-[22px] transition-colors hover:bg-muted/60',
                             selected &&
-                              (selectedIsFallback
-                                ? 'lg:border-input lg:bg-muted'
-                                : 'border-input bg-muted'),
+                              'border-primary/25 bg-primary/[0.08] font-semibold text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary dark:bg-primary/[0.14]',
+                            selected &&
+                              selectedIsFallback &&
+                              'max-lg:border-transparent max-lg:bg-transparent max-lg:font-normal max-lg:before:hidden',
                             searchFocused &&
                               displayedModels[highlightedIndex]?.model === model.model &&
                               'ring-2 ring-inset ring-ring'
                           )}
                         >
-                          <div className="flex items-start gap-2">
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                'mt-1.5 size-2 shrink-0 rounded-full',
-                                !primaryEligible
-                                  ? 'bg-destructive'
-                                  : warning
-                                    ? 'bg-warning'
-                                    : 'bg-success'
-                              )}
-                            />
-                            <span className="min-w-0 flex-1 break-all text-sm font-medium">
-                              {model.model}
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'size-2 shrink-0 rounded-full',
+                              !primaryEligible
+                                ? 'bg-destructive'
+                                : warning
+                                  ? 'bg-warning'
+                                  : 'bg-success'
+                            )}
+                          />
+                          <MiddleTruncate text={model.model} className="flex-1 text-[13px]" />
+                          {mixedProviders && (
+                            <span className="text-[11px] font-normal text-muted-foreground">
+                              {{ openai: 'OAI', bedrock: 'AWS', jev: 'JEV' }[model.provider]}
                             </span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                            <ProviderBadge provider={model.provider} />
-                            <span
-                              className="hint tabular-nums"
-                              title="按当前配置统计：已启用、权重 > 0 且连接有效的后端数 / 全部后端（不含上游探测）"
-                            >
-                              {primaryEligible} / {model.backends.length} 可首选
-                            </span>
-                          </div>
-                          {warning && (
-                            <p
-                              className={cn(
-                                'mt-1.5 flex items-center gap-1 text-xs',
-                                !primaryEligible ? 'text-destructive' : 'text-warning'
-                              )}
-                            >
-                              <TriangleAlert className="size-3.5 shrink-0" />
-                              {warning}
-                            </p>
                           )}
+                          {warning && (
+                            <TriangleAlert
+                              aria-label={warning}
+                              className="size-3.5 shrink-0 text-warning"
+                            />
+                          )}
+                          <span
+                            className="shrink-0 text-xs tabular-nums text-muted-foreground"
+                            title="按当前配置统计：已启用、权重 > 0 且连接有效的后端数 / 全部后端（不含上游测活）"
+                          >
+                            {primaryEligible}/{model.backends.length}
+                          </span>
                         </Link>
                       </li>
                     )

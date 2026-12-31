@@ -1,6 +1,7 @@
-import { Pencil, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { ChevronDown, Pencil, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { Link } from 'react-router'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { cn } from '~/lib/utils'
 import type { ProviderType } from '~/apis'
 import { PROVIDER_UI_CONFIG, getProviderConfig } from '~/config/provider-config'
 import { Button } from '../ui/button'
@@ -8,24 +9,78 @@ import Input from '../ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
 import { Spinner } from '../ui/spinner'
 
+export function MiddleTruncate({
+  text,
+  title,
+  className,
+}: {
+  text: string
+  title?: string
+  className?: string
+}) {
+  if (text.length <= 24)
+    return (
+      <span
+        title={title ?? text}
+        className={cn('inline-block min-w-0 max-w-full truncate align-bottom', className)}
+      >
+        {text}
+      </span>
+    )
+
+  const target = text.length - 16
+  let split = text.length - 14
+  for (let distance = 0; distance <= 6; distance++) {
+    const index = [target - distance, target + distance].find(
+      (i) => i > 0 && i < text.length && '-/_:. '.includes(text[i])
+    )
+    if (index !== undefined) {
+      split = index
+      break
+    }
+  }
+  // Keep whitespace on the tail so flex layout never collapses a trailing space on the head.
+  while (split > 1 && /\s/.test(text[split - 1])) split--
+  // Keep a surrogate pair together if the fallback lands inside it.
+  if (split > 0 && /[\uDC00-\uDFFF]/.test(text[split])) split--
+  return (
+    <span
+      title={title ?? text}
+      className={cn('inline-flex min-w-0 max-w-full items-baseline align-bottom', className)}
+    >
+      <span className="min-w-0 truncate">{text.slice(0, split)}</span>
+      <span className="inline-flex max-w-full shrink-0 justify-end overflow-clip whitespace-pre">
+        {text.slice(split)}
+      </span>
+    </span>
+  )
+}
+
 export function PageHeader({
   title,
   subtitle,
+  inline,
   children,
 }: {
   title: string
+  inline?: boolean
   subtitle: ReactNode
   children?: ReactNode
 }) {
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-0 space-y-1.5">
+    <header className="flex flex-wrap items-center justify-between gap-2.5">
+      <div
+        className={cn(
+          'min-w-0 space-y-1',
+          inline && 'md:flex md:items-baseline md:gap-3 md:space-y-0'
+        )}
+      >
         <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           {subtitle}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">{children}</div>
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">{children}</div>
     </header>
   )
 }
@@ -142,10 +197,69 @@ export function ModelLink({ model, children }: { model: string; children?: React
   return (
     <Link
       to={`/?model=${encodeURIComponent(model)}`}
-      className="tag whitespace-normal break-all hover:border-input hover:bg-muted hover:underline"
+      className="tag min-w-0 whitespace-normal break-all hover:border-input hover:bg-muted hover:underline"
     >
       {children ?? model}
     </Link>
+  )
+}
+
+export function ModelLinks({
+  items,
+  keyword,
+  references = false,
+}: {
+  items: { model: string; backendId?: string }[]
+  keyword: string
+  references?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  if (!items.length) return <span className="hint">{references ? '未引用' : '未授权'}</span>
+
+  const expandable = items.length > (references ? 2 : 3)
+  const links = items.map(({ model, backendId }) => ({
+    model,
+    backendId,
+    label: backendId === undefined ? model : `${model}/${backendId}`,
+  }))
+  if (keyword) {
+    const match = (text: string) => Number(text.toLowerCase().includes(keyword))
+    links.sort((a, b) => match(b.label) - match(a.label))
+  }
+  const expanded = open && expandable
+  const visible = expandable && !expanded ? links.slice(0, 2) : links
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      {expandable && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setOpen(!expanded)}
+          className={cn(
+            'text-link flex items-center gap-1 py-0.5 text-[13px]',
+            references && !expanded && 'order-last'
+          )}
+        >
+          {references
+            ? `${expanded ? '收起' : '+ 展开全部'} ${items.length} 个引用`
+            : `已授权 ${items.length} 个模型`}
+          <ChevronDown className={cn('size-3.5', expanded && 'rotate-180')} />
+        </button>
+      )}
+      <div
+        className={cn(
+          'flex w-full flex-wrap gap-1',
+          expanded && 'overflow-y-auto overscroll-contain rounded-md bg-muted/30 p-1',
+          expanded && (references ? 'max-h-52' : 'max-h-56')
+        )}
+      >
+        {visible.map(({ model, backendId, label }) => (
+          <ModelLink key={JSON.stringify([model, backendId])} model={model}>
+            <MiddleTruncate text={label} />
+          </ModelLink>
+        ))}
+      </div>
+    </div>
   )
 }
 

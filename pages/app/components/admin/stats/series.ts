@@ -27,6 +27,7 @@ export function prepareSeries({ history, start, end, range }: HistoryWindow) {
     .sort()
     .flatMap((model) =>
       Object.keys(history[model])
+        .filter((backendId) => history[model][backendId].length > 0)
         .sort()
         .map((backendId) => ({ model, backendId }))
     )
@@ -51,6 +52,7 @@ export function prepareSeries({ history, start, end, range }: HistoryWindow) {
       model,
       backendId,
       buckets,
+      totals: summarize([{ buckets }]),
       // API identifiers may contain slashes, dots and brackets. Only synthetic keys enter Recharts.
       identity: JSON.stringify([model, backendId]),
       key: `s${index}`,
@@ -63,7 +65,7 @@ export function prepareSeries({ history, start, end, range }: HistoryWindow) {
 
 export type Series = ReturnType<typeof prepareSeries>[number]
 
-export function summarize(series: Series[]) {
+export function summarize(series: { buckets: Bucket[] }[]) {
   let requests = 0,
     success = 0,
     failed = 0
@@ -119,3 +121,34 @@ export function bucketTime(time: number, range: StatsRangeConfig) {
 export const percent = (value?: number | null) => (value == null ? '-' : `${value.toFixed(1)}%`)
 export const duration = (value: number | null) =>
   value === null ? '-' : `${value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })} ms`
+
+export function compactRequests(value: number): string {
+  const count =
+    value >= 10000
+      ? value.toLocaleString('zh-CN', { notation: 'compact', maximumFractionDigits: 1 })
+      : value.toLocaleString('zh-CN')
+  return `${count} 次`
+}
+
+export function rateTone(rate: number | null): string {
+  if (rate === null) return 'text-muted-foreground'
+  if (rate < 95) return 'text-destructive'
+  return rate < 99 ? 'text-warning' : 'text-muted-foreground'
+}
+
+export function isAnomaly({ totals: { rate } }: Series) {
+  return rate !== null && rate < 99
+}
+
+export function byVolume(a: Series, b: Series) {
+  return b.totals.requests - a.totals.requests
+}
+
+export function prioritySeries(selected: Series[]) {
+  const worst = selected
+    .filter(isAnomaly)
+    .sort((a, b) => a.totals.rate! - b.totals.rate!)
+    .slice(0, 3)
+  const busiest = selected.filter((item) => !worst.includes(item)).sort(byVolume)
+  return [...worst, ...busiest.slice(0, 6 - worst.length)]
+}

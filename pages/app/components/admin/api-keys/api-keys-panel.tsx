@@ -2,21 +2,11 @@ import { useCallback, useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { AdminApi, ApiKey } from '~/apis'
 import { useResource } from '~/lib/use-resource'
-import { Actions, dateTime, LoadState, ModelLink, PageHeader, SearchBox } from '../common'
+import { Actions, dateTime, LoadState, ModelLinks, PageHeader, SearchBox } from '../common'
 import { Button } from '../../ui/button'
 import { ConfirmDialog } from '../../ui/confirm-dialog'
 import { MaskedKey, maskKey } from '../../ui/secret'
 import { ApiKeyDialog } from './api-key-dialog'
-
-function Models({ names }: { names: string[] }) {
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {names.map((name) => (
-        <ModelLink key={name} model={name} />
-      ))}
-    </div>
-  )
-}
 
 export function ApiKeysPanel({ api }: { api: AdminApi }) {
   const [editing, setEditing] = useState<ApiKey | 'new' | null>(null)
@@ -81,13 +71,16 @@ export function ApiKeysPanel({ api }: { api: AdminApi }) {
                   </thead>
                   <tbody>
                     {filtered.map((item) => (
-                      <tr key={item.key}>
+                      <tr key={item.key} className="[&>td]:align-top">
                         <td className="font-medium">{item.description}</td>
                         <td>
                           <MaskedKey value={item.key} />
                         </td>
                         <td>
-                          <Models names={item.models} />
+                          <ModelLinks
+                            items={item.models.map((model) => ({ model }))}
+                            keyword={keyword}
+                          />
                         </td>
                         <td className="hint tabular-nums">{dateTime(item.createdAt)}</td>
                         <td className="hint tabular-nums">{lastUsed(item)}</td>
@@ -107,7 +100,10 @@ export function ApiKeysPanel({ api }: { api: AdminApi }) {
                     <MaskedKey value={item.key} />
                     <div className="space-y-1">
                       <h4 className="hint">已授权模型</h4>
-                      <Models names={item.models} />
+                      <ModelLinks
+                        items={item.models.map((model) => ({ model }))}
+                        keyword={keyword}
+                      />
                     </div>
                     <div className="hint">
                       <p>创建时间　{dateTime(item.createdAt)}</p>

@@ -154,6 +154,12 @@
   .field-group {
     @apply min-w-0 space-y-3 rounded-lg border bg-muted/25 p-3 sm:p-4;
   }
+  .segments {
+    @apply inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5;
+  }
+  .segments > button {
+    @apply flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs disabled:opacity-50;
+  }
   .data-table {
     @apply w-full table-fixed text-left text-sm;
   }
@@ -164,7 +170,7 @@
     @apply px-2 align-middle whitespace-normal wrap-anywhere first:pl-4 last:pr-4;
   }
   .data-table td {
-    @apply border-t py-3;
+    @apply border-t py-2.5;
   }
   .data-table tbody tr:hover {
     @apply bg-muted/35;

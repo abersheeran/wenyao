@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
-import { RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
+import { Check, ChevronsUpDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import type { AdminApi, AffinityMapping } from '~/apis'
 import { useResource } from '~/lib/use-resource'
-import { Actions, dateTime, LoadState, ModelLink, PageHeader } from '../common'
+import { Actions, dateTime, LoadState, MiddleTruncate, ModelLink, PageHeader } from '../common'
 import { Button } from '../../ui/button'
 import { ConfirmDialog } from '../../ui/confirm-dialog'
 import Input from '../../ui/input'
 import { CopyButton } from '../../ui/secret'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 
 const pageSize = 50
 
@@ -25,17 +25,158 @@ function LastAccess({ value, now }: { value: Date | string; now: number }) {
   )
 }
 
+function ModelFilter({
+  models,
+  value,
+  onChange,
+}: {
+  models: string[]
+  value: string
+  onChange: (model: string) => void
+}) {
+  const id = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const container = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(0)
+  const keyword = query.trim().toLowerCase()
+  const matches = models.filter((model) => model.toLowerCase().includes(keyword))
+  const options = ['', ...matches]
+  const active = Math.min(index, options.length - 1)
+
+  useEffect(() => {
+    if (!open) return
+    function dismiss(event: PointerEvent) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const list = listRef.current
+    const option = document.getElementById(`${id}-${active}`)
+    if (!list || !option || list.scrollHeight <= list.clientHeight) return
+    const listRect = list.getBoundingClientRect()
+    const optRect = option.getBoundingClientRect()
+    if (optRect.top < listRect.top) list.scrollTop -= listRect.top - optRect.top
+    else if (optRect.bottom > listRect.bottom) list.scrollTop += optRect.bottom - listRect.bottom
+  }, [open, active, id, query])
+
+  function close() {
+    setOpen(false)
+    trigger.current?.focus()
+  }
+  function choose(model: string) {
+    onChange(model)
+    close()
+  }
+  return (
+    <div
+      ref={container}
+      className="relative min-w-0 flex-1"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+    >
+      <Button
+        id="filter-model"
+        variant="outline"
+        ref={trigger}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        className="w-full justify-between font-normal"
+        onClick={() => {
+          setQuery('')
+          setIndex(Math.max(0, models.indexOf(value) + 1))
+          setOpen(!open)
+        }}
+      >
+        <MiddleTruncate text={value || '全部模型'} />
+        <ChevronsUpDown className="text-muted-foreground" />
+      </Button>
+      {open && (
+        <div className="absolute inset-x-0 top-full z-20 mt-1 rounded-lg border bg-popover p-1.5 shadow-lg">
+          <Input
+            autoFocus
+            role="combobox"
+            aria-expanded
+            aria-controls={id}
+            aria-activedescendant={`${id}-${active}`}
+            aria-autocomplete="list"
+            aria-label="搜索模型"
+            placeholder="搜索模型"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setIndex(event.target.value.trim() ? 1 : 0)
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Escape') close()
+              else if (event.key === 'Enter') {
+                event.preventDefault()
+                if (!keyword || matches.length || index === 0) choose(options[active])
+              } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                setIndex(
+                  (active + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+                )
+              }
+            }}
+          />
+          <div
+            ref={listRef}
+            id={id}
+            role="listbox"
+            aria-label="模型"
+            className="mt-1 max-h-[min(40dvh,18rem)] overflow-y-auto overscroll-contain"
+          >
+            {options.map((model, i) => (
+              <div
+                key={model}
+                role="option"
+                aria-selected={model === value}
+                id={`${id}-${i}`}
+                className={`flex items-center gap-1 rounded-md px-2 py-2 text-[13px] hover:bg-muted ${i === active ? 'bg-muted' : ''}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => choose(model)}
+              >
+                <MiddleTruncate text={model || '全部模型'} className="flex-1" />
+                {model === value && <Check className="size-4 shrink-0" />}
+              </div>
+            ))}
+            {!matches.length && <p className="hint p-2">没有匹配的模型</p>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Session({ value }: { value: string }) {
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <code className="min-w-0 break-all text-xs">{value}</code>
+      <code className="min-w-0 break-all text-xs md:hidden">{value}</code>
+      <MiddleTruncate text={value} className="font-mono text-[13px] max-md:hidden" />
       <CopyButton label="复制 Session ID" value={value} />
     </div>
   )
 }
 
 export function AffinityPanel({ api }: { api: AdminApi }) {
-  const [model, setModel] = useState('')
+  const [params, setParams] = useSearchParams()
+  const model = params.get('model') ?? ''
+  function setModel(value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set('model', value)
+    else next.delete('model')
+    setParams(next, { preventScrollReset: true })
+    setPage(0)
+  }
   const [backend, setBackend] = useState('')
   const [page, setPage] = useState(0)
   const [target, setTarget] = useState<AffinityMapping | 'batch' | null>(null)
@@ -108,59 +249,51 @@ export function AffinityPanel({ api }: { api: AdminApi }) {
       </PageHeader>
       {models.error && <LoadState {...models} />}
       <LoadState {...resource} data={current} />
-      <section className="panel overflow-hidden">
-        <div className="space-y-3 border-b p-4">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="field w-full sm:w-64">
-              <label htmlFor="filter-model">模型</label>
-              <Select
-                value={model ? `model:${model}` : 'all'}
-                onValueChange={(v) => {
-                  setModel(v === 'all' ? '' : v.slice(6))
-                  setPage(0)
-                }}
-              >
-                <SelectTrigger id="filter-model">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部模型</SelectItem>
-                  {models.data?.map((item) => (
-                    <SelectItem key={item.model} value={`model:${item.model}`}>
-                      {item.model}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="field flex-1 sm:max-w-64">
-              <label htmlFor="filter-backend">Backend ID</label>
-              <Input
-                id="filter-backend"
-                value={backend}
-                placeholder="输入完整 ID"
-                onChange={(e) => {
-                  setBackend(e.target.value)
-                  setPage(0)
-                }}
-              />
-            </div>
-            <Button
-              variant="ghost"
-              disabled={!backend && !model && !page}
-              onClick={() => {
-                setBackend('')
-                setModel('')
+      <section className="panel">
+        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3 lg:gap-3">
+          <div className="flex w-full min-w-0 items-center gap-2 md:w-64 xl:w-80">
+            <label htmlFor="filter-model" className="shrink-0">
+              模型
+            </label>
+            <ModelFilter
+              models={models.data?.map((item) => item.model) ?? []}
+              value={model}
+              onChange={setModel}
+            />
+          </div>
+          <div className="flex min-w-0 flex-1 basis-52 items-center gap-2 md:max-w-80">
+            <label htmlFor="filter-backend" className="shrink-0">
+              Backend ID
+            </label>
+            <Input
+              id="filter-backend"
+              value={backend}
+              placeholder="输入完整 ID"
+              onChange={(e) => {
+                setBackend(e.target.value)
                 setPage(0)
               }}
-            >
-              <RotateCcw />
-              重置
-            </Button>
+            />
           </div>
-          <p id="batch-hint" className="hint break-all" aria-live="polite">
-            {current ? `命中 ${total} 条` : error ? '查询失败' : '查询中…'} ·{' '}
-            {filters || '全部映射 · 请选择模型或输入 Backend ID 后再批量清除'}
+          <Button
+            variant="ghost"
+            disabled={!backend && !model && !page}
+            onClick={() => {
+              setBackend('')
+              setModel('')
+            }}
+          >
+            <RotateCcw />
+            重置
+          </Button>
+          <p
+            id="batch-hint"
+            className="hint ml-auto"
+            aria-live="polite"
+            title={filters || '请选择模型或输入 Backend ID 后再批量清除'}
+          >
+            {current ? `命中 ${total} 条` : error ? '查询失败' : '查询中…'}
+            {!filtered && <span className="sr-only">请选择模型或输入 Backend ID 后再批量清除</span>}
           </p>
         </div>
         {current &&
@@ -183,12 +316,19 @@ export function AffinityPanel({ api }: { api: AdminApi }) {
                     {current.mappings.map((item) => (
                       <tr key={JSON.stringify([item.model, item.sessionId])}>
                         <td>
-                          <ModelLink model={item.model} />
+                          <Link
+                            to={`/?model=${encodeURIComponent(item.model)}`}
+                            className="text-link text-[13px]"
+                          >
+                            <MiddleTruncate text={item.model} />
+                          </Link>
                         </td>
                         <td>
                           <Session value={item.sessionId} />
                         </td>
-                        <td className="font-mono text-xs">{item.backendId}</td>
+                        <td className="font-mono text-[13px]">
+                          <MiddleTruncate text={item.backendId} />
+                        </td>
                         <td className="tabular-nums">{item.accessCount}</td>
                         <td className="hint tabular-nums">{dateTime(item.createdAt)}</td>
                         <td>

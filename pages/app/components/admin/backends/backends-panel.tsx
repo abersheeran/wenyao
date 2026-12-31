@@ -123,7 +123,12 @@ export function BackendsPanel({ api }: { api: AdminApi }) {
           </>
         }
       >
-        <Button onClick={() => setEditor({ kind: 'model' })} disabled={saving}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setEditor({ kind: 'model' })}
+          disabled={saving}
+        >
           <Plus />
           添加模型
         </Button>
@@ -133,7 +138,7 @@ export function BackendsPanel({ api }: { api: AdminApi }) {
         (models.length ? (
           <div className="flex min-w-0 items-start gap-4 xl:gap-5">
             <aside
-              className={`${explicit ? 'hidden lg:block' : 'block'} min-w-0 w-full shrink-0 lg:sticky lg:top-20 lg:h-[calc(100dvh-6rem)] lg:w-64 xl:w-76`}
+              className={`${explicit ? 'hidden lg:block' : 'block'} min-w-0 w-full shrink-0 lg:sticky lg:top-18 lg:h-[calc(100dvh-5.5rem)] lg:w-72 xl:w-80 2xl:w-84`}
             >
               <ModelList
                 models={models}

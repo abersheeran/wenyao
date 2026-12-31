@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { ChartSpline, Check, RefreshCw, Table2 } from 'lucide-react'
+import { ChartSpline, ListFilter, RefreshCw, Table2 } from 'lucide-react'
 import type { AdminApi } from '~/apis'
 import { useResource } from '~/lib/use-resource'
 import { Button } from '../../ui/button'
 import { Switch } from '../../ui/switch'
-import { LoadState, PageHeader } from '../common'
+import { LoadState, MiddleTruncate, PageHeader } from '../common'
 import { HistoricalCharts } from './historical-charts'
-import { prepareSeries, tickTime } from './series'
-import { Overview, SeriesMark, SummaryTable } from './summary'
+import { isAnomaly, prepareSeries, tickTime, type Series } from './series'
+import { Overview, SummaryTable } from './summary'
+import { SeriesFilter } from './series-filter'
 import { TIME_RANGES, type StatsTimeRange } from './time-ranges'
 
 const rangeKeys = Object.keys(TIME_RANGES) as StatsTimeRange[]
@@ -18,7 +19,13 @@ export function StatsPanel({ api }: { api: AdminApi }) {
   const [timeRange, setTimeRange] = useState<StatsTimeRange>('1h')
   const [auto, setAuto] = useState(false)
   const [summary, setSummary] = useState(false)
-  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [filterOpen, setFilterOpen] = useState(false)
+  const filterButton = useRef<HTMLButtonElement>(null)
+  const [selectionMode, setSelectionMode] = useState<'all' | 'custom'>('all')
+  const [selectedIds, setSelectedIds] = useState(new Set<string>())
+  const [solo, setSolo] = useState<
+    (Pick<Series, 'identity' | 'label' | 'model'> & { scopeModel: string | null }) | null
+  >(null)
   const resource = useResource(
     useCallback(async () => {
       const range = TIME_RANGES[timeRange]
@@ -38,18 +45,40 @@ export function StatsPanel({ api }: { api: AdminApi }) {
   }, [auto, reload])
 
   const all = useMemo(() => (current ? prepareSeries(current) : []), [current])
-  const models = [...new Set(all.map((item) => item.model))]
+  const modelCount = new Set(all.map((item) => item.model)).size
   const activeModel = params.get('model')?.trim() || null
-  const modelChips =
-    activeModel && !models.includes(activeModel) ? [activeModel, ...models] : models
-  const selected = useMemo(
-    () =>
-      activeModel
-        ? all.filter((item) => item.model === activeModel)
-        : all.filter((item) => !hidden.has(item.identity)),
-    [all, activeModel, hidden]
-  )
-  const selectedIds = new Set(selected.map((item) => item.identity))
+  const focused = solo && solo.scopeModel === activeModel ? solo : null
+  useEffect(() => {
+    setSolo((prev) => (prev && prev.scopeModel !== activeModel ? null : prev))
+  }, [activeModel])
+  const custom = !activeModel && selectionMode === 'custom'
+  const selected = useMemo(() => {
+    if (focused) return all.filter((item) => item.identity === focused.identity)
+    if (activeModel) return all.filter((item) => item.model === activeModel)
+    if (custom) return all.filter((item) => selectedIds.has(item.identity))
+    return all
+  }, [all, activeModel, custom, selectedIds, focused])
+  const anomalies = selected.filter(isAnomaly)
+  const scope = focused
+    ? `聚焦 ${selected.length} 条`
+    : activeModel
+      ? `模型 · ${selected.length} 条`
+      : custom
+        ? `已选 ${selected.length} / ${all.length}`
+        : `全部 ${modelCount} 模型 / ${all.length} 序列`
+  const chip = focused?.label ?? activeModel ?? (custom ? `自定义 · ${selectedIds.size} 条` : null)
+  useEffect(() => {
+    if (!filterOpen) return
+    function close(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setFilterOpen(false)
+        filterButton.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', close)
+    return () => document.removeEventListener('keydown', close)
+  }, [filterOpen])
+
   let subtitle: string
   if (current) {
     const period = `${tickTime(current.start.getTime(), true)} 至 ${tickTime(current.end.getTime(), true)}`
@@ -61,142 +90,142 @@ export function StatsPanel({ api }: { api: AdminApi }) {
     subtitle = error ? `${requested}加载失败` : `正在加载${requested}…`
   }
 
-  function chooseModel(name: string | null) {
+  function setModelParam(name: string | null) {
+    if (params.get('model') === name) return
     const next = new URLSearchParams(params)
     if (name) next.set('model', name)
     else next.delete('model')
-    if (params.get('model') !== name) setParams(next, { preventScrollReset: true })
-    setHidden(new Set())
+    setParams(next, { preventScrollReset: true })
   }
 
-  function select(excluded: Set<string>) {
-    if (activeModel) chooseModel(null)
-    setHidden(excluded)
+  function select(ids: Set<string> | null, model: string | null = null) {
+    setModelParam(model)
+    setSolo(null)
+    setSelectionMode(ids ? 'custom' : 'all')
+    setSelectedIds(ids ?? new Set())
+  }
+
+  function focus(item: Series) {
+    const nextModel = activeModel && activeModel !== item.model ? null : activeModel
+    if (nextModel !== activeModel) setModelParam(nextModel)
+    setSolo({
+      identity: item.identity,
+      model: item.model,
+      label: item.label,
+      scopeModel: nextModel,
+    })
+    setFilterOpen(false)
+    setSummary(false)
   }
 
   return (
-    <div className="space-y-5">
-      <PageHeader title="历史趋势" subtitle={subtitle} />
+    <div className="space-y-2">
+      <PageHeader title="历史趋势" subtitle={subtitle} inline />
       <div className="panel">
-        <div className="flex flex-wrap items-center gap-3 p-3 sm:p-4">
-          <div role="group" aria-label="时间范围" className="flex gap-0.5 rounded-lg bg-muted p-1">
-            {rangeKeys.map((key) => (
-              <button
-                className="h-8 rounded-md px-3 text-sm font-medium text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs"
-                key={key}
-                title={TIME_RANGES[key].granularityLabel}
-                aria-pressed={timeRange === key}
-                onClick={() => setTimeRange(key)}
-              >
-                {key}
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 sm:gap-2 sm:px-3 sm:py-2">
+          <div className="flex w-full flex-wrap items-center gap-1.5 sm:contents">
+            <div role="group" aria-label="时间范围" className="segments max-sm:[&>button]:px-2">
+              {rangeKeys.map((key) => (
+                <button
+                  key={key}
+                  title={TIME_RANGES[key].granularityLabel}
+                  aria-pressed={timeRange === key}
+                  onClick={() => setTimeRange(key)}
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+            <div role="group" aria-label="视图" className="segments max-sm:[&>button]:px-2">
+              <button aria-pressed={!summary} onClick={() => setSummary(false)}>
+                <ChartSpline className="size-4 max-[360px]:hidden" />
+                <span>
+                  <span className="hidden sm:inline">趋势</span>图表
+                </span>
               </button>
-            ))}
+              <button aria-pressed={summary} onClick={() => setSummary(true)}>
+                <Table2 className="size-4 max-[360px]:hidden" />
+                <span>
+                  <span className="hidden sm:inline">汇总</span>数据表
+                </span>
+              </button>
+            </div>
           </div>
-          <div role="group" aria-label="视图" className="flex gap-0.5 rounded-lg bg-muted p-1">
-            <button
-              className="flex h-8 items-center gap-1.5 rounded-md px-2 text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs"
-              aria-pressed={!summary}
-              onClick={() => setSummary(false)}
+          <Button
+            ref={filterButton}
+            variant="outline"
+            size="sm"
+            className="min-w-0 max-w-full scroll-mt-20 max-sm:flex-1"
+            disabled={!current}
+            aria-expanded={filterOpen && !!current}
+            aria-controls={filterOpen && current ? 'series-filter' : undefined}
+            onClick={() => setFilterOpen(!filterOpen)}
+          >
+            <ListFilter />
+            <span className={chip ? 'max-sm:sr-only' : undefined}>筛选</span>
+            <span
+              className={`truncate text-xs text-muted-foreground ${chip ? 'max-sm:hidden' : ''}`}
             >
-              <ChartSpline className="size-4" />
-              趋势图表
-            </button>
-            <button
-              className="flex h-8 items-center gap-1.5 rounded-md px-2 text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs"
-              aria-pressed={summary}
-              onClick={() => setSummary(true)}
+              {current ? scope : '—'}
+            </span>
+            {chip && <MiddleTruncate text={chip} className="text-xs sm:hidden" />}
+          </Button>
+          {chip && (
+            <div className="flex min-w-0 max-w-full items-center gap-2">
+              <span className="tag min-w-0 max-w-52 max-sm:hidden">
+                <MiddleTruncate text={chip} />
+              </span>
+              {focused && (
+                <button
+                  className="text-link shrink-0 py-1 text-[13px]"
+                  onClick={() => setSolo(null)}
+                >
+                  退出聚焦
+                </button>
+              )}
+              {(!focused || activeModel || custom) && (
+                <button
+                  className="text-link shrink-0 py-1 text-[13px]"
+                  onClick={() => select(null)}
+                >
+                  重置
+                </button>
+              )}
+            </div>
+          )}
+          <div className="flex items-center gap-2 sm:gap-3 lg:ml-auto">
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label="刷新"
+              disabled={loading}
+              onClick={reload}
             >
-              <Table2 className="size-4" />
-              汇总数据表
-            </button>
-          </div>
-          <div className="flex items-center gap-4 lg:ml-auto">
-            <Button variant="outline" disabled={loading} onClick={reload}>
               <RefreshCw className={loading ? 'animate-spin' : ''} />
-              刷新
+              <span className="hidden sm:inline">刷新</span>
             </Button>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch checked={auto} onCheckedChange={setAuto} />
-              自动刷新 (30s)
+            <label title="自动刷新 (30s)" className="flex min-h-8 items-center gap-2 text-[13px]">
+              <Switch aria-label="自动刷新 (30s)" checked={auto} onCheckedChange={setAuto} />
+              <span className="hidden sm:inline">自动刷新 (30s)</span>
+              <span className="sm:hidden" aria-hidden="true">
+                30s
+              </span>
             </label>
           </div>
         </div>
-        {modelChips.length > 0 && (
-          <div className="space-y-3 border-t p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-                <h2 className="font-medium">模型与后端</h2>
-                {all.length > 0 && (
-                  <span className="hint">
-                    已选 {selected.length} / {all.length}
-                  </span>
-                )}
-                {activeModel && (
-                  <>
-                    <span className="tag">仅看模型 · {activeModel}</span>
-                    <button className="text-link text-xs" onClick={() => chooseModel(null)}>
-                      显示全部
-                    </button>
-                  </>
-                )}
-              </div>
-              {all.length > 0 && (
-                <div className="flex gap-1">
-                  <Button size="sm" variant="ghost" onClick={() => select(new Set())}>
-                    全选
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => select(new Set(all.map((item) => item.identity)))}
-                  >
-                    取消全选
-                  </Button>
-                </div>
-              )}
-            </div>
-            <div
-              className="-mx-1 flex max-h-48 flex-wrap gap-1.5 overflow-y-auto px-1 py-0.5"
-              role="group"
-              aria-label="按模型筛选"
-            >
-              {modelChips.map((name) => (
-                <button
-                  className="chip"
-                  key={name}
-                  aria-pressed={name === activeModel}
-                  onClick={() => chooseModel(name === activeModel ? null : name)}
-                >
-                  {name}
-                </button>
-              ))}
-            </div>
-            <div
-              role="group"
-              aria-label="筛选 model/backendId"
-              className="-mx-1 flex max-h-64 flex-wrap gap-1.5 overflow-y-auto px-1 py-0.5 empty:hidden"
-            >
-              {all.map((item) => (
-                <button
-                  key={item.identity}
-                  aria-pressed={selectedIds.has(item.identity)}
-                  className="flex max-w-full items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted/60 aria-pressed:border-input aria-pressed:bg-muted/60 aria-pressed:text-foreground"
-                  onClick={() => {
-                    const next = new Set(
-                      all.filter((i) => !selectedIds.has(i.identity)).map((i) => i.identity)
-                    )
-                    if (next.has(item.identity)) next.delete(item.identity)
-                    else next.add(item.identity)
-                    select(next)
-                  }}
-                >
-                  <SeriesMark item={item} />
-                  <span className="min-w-0 break-all">{item.label}</span>
-                  {selectedIds.has(item.identity) && <Check className="size-3 shrink-0" />}
-                </button>
-              ))}
-            </div>
-          </div>
+        {filterOpen && current && (
+          <SeriesFilter
+            all={all}
+            selectedIds={
+              custom && !focused ? selectedIds : new Set(selected.map((item) => item.identity))
+            }
+            onSelect={select}
+            onModel={(name) => {
+              select(null, name)
+              setFilterOpen(false)
+            }}
+            onSolo={focus}
+          />
         )}
       </div>
       <LoadState {...resource} data={current} />
@@ -207,21 +236,25 @@ export function StatsPanel({ api }: { api: AdminApi }) {
       )}
       {current && (
         <div
-          className={`space-y-4 transition-opacity ${loading ? 'opacity-60' : ''}`}
+          className={`space-y-2 transition-opacity ${loading ? 'opacity-60' : ''}`}
           aria-busy={loading}
         >
-          {!all.length || (activeModel && !selected.length) ? (
-            <div className="panel space-y-3 p-8 text-center">
-              <p className="break-all font-medium">
-                {activeModel
+          {!selected.length ? (
+            <div className="panel space-y-3 p-5 text-center">
+              <p className="wrap-anywhere font-medium">
+                {activeModel && !all.some((item) => item.model === activeModel)
                   ? `模型 ${activeModel} 在${current.range.label}内暂无历史数据`
-                  : `${current.range.label}内暂无历史数据`}
+                  : focused || (custom && selectedIds.size)
+                    ? `所选序列在${current.range.label}内暂无历史数据`
+                    : custom
+                      ? '请在筛选中选择至少一条序列。'
+                      : `${current.range.label}内暂无历史数据`}
               </p>
-              {activeModel && (
-                <p className="text-sm text-muted-foreground">
-                  {models.length
-                    ? `当前范围内另有 ${models.length} 个模型有记录；已保持按该模型筛选，不混入其他模型数据`
-                    : '当前时间范围内所有模型均无历史记录'}
+              {activeModel && !all.some((item) => item.model === activeModel) && (
+                <p className="hint">
+                  {all.length
+                    ? `当前时段共有 ${all.length} 条其他模型序列，已保持隔离未混入此模型视图。`
+                    : '当前时段所有模型均无历史记录，可切换更长时间范围查看。'}
                 </p>
               )}
               <div className="flex flex-wrap justify-center gap-2">
@@ -232,25 +265,42 @@ export function StatsPanel({ api }: { api: AdminApi }) {
                       {TIME_RANGES[key].label}
                     </Button>
                   ))}
-                {activeModel && (
-                  <Button size="sm" onClick={() => chooseModel(null)}>
-                    显示全部模型
+                {focused && (
+                  <Button variant="outline" size="sm" onClick={() => setSolo(null)}>
+                    退出聚焦
+                  </Button>
+                )}
+                {chip && (
+                  <Button size="sm" onClick={() => select(null)}>
+                    {activeModel ? '显示全部模型' : '恢复显示全部'}
                   </Button>
                 )}
               </div>
             </div>
-          ) : !selected.length ? (
-            <div className="panel space-y-4 p-8 text-center">
-              <p>请选择至少一个后端以查看统计数据。</p>
-              <Button onClick={() => select(new Set())}>恢复全选</Button>
-            </div>
           ) : (
             <>
-              <Overview series={selected} />
+              <Overview
+                series={selected}
+                anomalyCount={anomalies.length}
+                onAnomalies={() => select(new Set(anomalies.map((item) => item.identity)))}
+              />
               {summary ? (
-                <SummaryTable series={selected} range={current.range} />
+                <SummaryTable
+                  series={selected}
+                  range={current.range}
+                  onFocus={(item) => {
+                    focus(item)
+                    filterButton.current?.scrollIntoView({ block: 'nearest' })
+                  }}
+                />
               ) : (
-                <HistoricalCharts series={selected} range={current.range} />
+                <HistoricalCharts
+                  series={selected}
+                  range={current.range}
+                  solo={!!focused}
+                  onSolo={(item) => (focused ? setSolo(null) : focus(item))}
+                  onSummary={() => setSummary(true)}
+                />
               )}
             </>
           )}

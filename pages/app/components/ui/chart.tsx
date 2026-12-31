@@ -155,7 +155,7 @@ function ChartTooltipContent({
   return (
     <div
       className={cn(
-        'relative z-20 max-w-[min(20rem,72vw)] border-input bg-popover text-popover-foreground grid min-w-[8rem] items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-xl',
+        'relative z-20 pointer-events-auto max-h-[min(18rem,50dvh)] overflow-y-auto overscroll-contain max-w-[min(20rem,72vw)] border-input bg-popover text-popover-foreground grid min-w-[8rem] items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-xl',
         className
       )}
     >

@@ -88,7 +88,7 @@ function Console() {
   return (
     <>
       <header className="sticky top-0 z-30 border-b bg-card/85 backdrop-blur">
-        <div className="mx-auto flex h-15 max-w-[1440px] items-center justify-between gap-2 px-4 sm:px-6 lg:h-16 lg:gap-6">
+        <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-4 sm:px-6 lg:gap-6">
           <Link to="/" className="flex shrink-0 items-center gap-2" aria-label="文鳐 Wenyao">
             <svg
               aria-hidden="true"
@@ -181,7 +181,7 @@ function Console() {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-[1440px] px-4 pt-5 pb-12 sm:px-6 sm:pt-7">
+      <main className="mx-auto max-w-[1600px] px-4 pt-4 pb-10 sm:px-6 sm:pt-5">
         {authKey ? (
           <Outlet key={authKey} />
         ) : (

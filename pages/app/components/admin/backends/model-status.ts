@@ -1,4 +1,10 @@
-import type { BackendConfig, Connection, LoadBalancingStrategy, ModelConfig, ProviderType } from '~/apis'
+import type {
+  BackendConfig,
+  Connection,
+  LoadBalancingStrategy,
+  ModelConfig,
+  ProviderType,
+} from '~/apis'
 
 export const strategies: Record<LoadBalancingStrategy, string> = {
   weighted: '按权重分配',
@@ -13,6 +19,12 @@ export const defaults = {
 }
 
 type ConnectionIssue = 'unset' | 'missing' | 'incompatible'
+
+export const connectionIssueLabels = {
+  unset: '未配置连接',
+  missing: '连接不存在',
+  incompatible: 'Provider 不匹配',
+}
 
 export function backendConnectionIssue(
   backend: BackendConfig,
@@ -31,9 +43,9 @@ export function modelStatus(model: ModelConfig, connections: Map<string, Connect
   let primaryEligible = 0
   let enabledValid = 0
   const connectionIssues: Record<ConnectionIssue, { label: string; ids: string[] }> = {
-    unset: { label: '未配置连接', ids: [] },
-    missing: { label: '连接不存在', ids: [] },
-    incompatible: { label: 'Provider 不匹配', ids: [] },
+    unset: { label: connectionIssueLabels.unset, ids: [] },
+    missing: { label: connectionIssueLabels.missing, ids: [] },
+    incompatible: { label: connectionIssueLabels.incompatible, ids: [] },
   }
   for (const backend of model.backends) {
     const issue = backendConnectionIssue(backend, model.provider, connections)

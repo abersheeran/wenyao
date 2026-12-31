@@ -1,85 +1,71 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Download, RefreshCw } from 'lucide-react'
+import { Download, RefreshCw, TriangleAlert } from 'lucide-react'
 import type { AdminApi } from '~/apis'
 import { useResource } from '~/lib/use-resource'
 import { Button } from '../../ui/button'
 import { CopyButton } from '../../ui/secret'
-import { dateTime, LoadState, PageHeader, SearchBox } from '../common'
+import { dateTime, LoadState, MiddleTruncate, PageHeader, SearchBox } from '../common'
 import { useToast } from '../../ui/toast'
+import {
+  familyLabel,
+  filterMetrics,
+  parseMetrics,
+  type MetricLine,
+  type Sample,
+} from './prometheus'
+import { MetricTables } from './metric-tables'
 
-function parseMetrics(text: string) {
-  const families = new Set<string>()
-  const lines = text.split(/\r?\n/)
-  for (const line of lines) {
-    const type = line.match(/^#\s+TYPE\s+(\S+)/)
-    if (type) families.add(type[1])
-  }
-  const rows = lines.map((line) => {
-    const comment = line.match(/^#\s+(?:HELP|TYPE)\s+(\S+)/)
-    const sample = line.match(/^([a-zA-Z_:][\w:]*)(\{.*\})?(\s+\S+)(.*)$/)
-    const name = comment?.[1] ?? sample?.[1] ?? ''
-    // Histogram samples share one family with their HELP and TYPE comments.
-    const base = name.replace(/_(?:bucket|count|sum|created|total)$/, '')
-    const family = families.has(name) || !families.has(base) ? name : base
-    return { line, family, sample, comment }
-  })
-  return { families: [...families], rows }
-}
-
-type MetricRow = ReturnType<typeof parseMetrics>['rows'][number]
-
-function filterMetrics(rows: MetricRow[], family: string, keyword: string) {
-  if (!family && !keyword) return rows
-  const matches = (row: MetricRow) =>
-    (!family || row.family === family) && (!keyword || row.line.toLowerCase().includes(keyword))
-  const selected = new Set(
-    rows.filter((row) => row.sample && matches(row)).map((row) => row.family)
-  )
-  return rows.filter((row) =>
-    row.sample
-      ? matches(row)
-      : row.comment &&
-        (selected.has(row.family) ||
-          ((!family || row.family === family) && row.family.toLowerCase().includes(keyword)))
-  )
-}
-
-function MetricLine({ row }: { row: MetricRow }) {
-  if (!row.sample) return <span className="text-muted-foreground">{row.line}</span>
-  const [, name, labels, value, rest] = row.sample
+function RawLine({ line }: { line: MetricLine }) {
+  if (line.kind !== 'sample')
+    return (
+      <span className={line.kind === 'malformed' ? 'text-warning' : 'text-muted-foreground'}>
+        {line.rawLine}
+        {line.ending}
+      </span>
+    )
+  const { rawLine, name, valueStart, value, valueKind } = line
+  const nameEnd = rawLine.indexOf(name) + name.length
   return (
     <>
-      <span className="font-medium text-foreground">{name}</span>
-      <span className="text-info">{labels}</span>
-      <span className="font-semibold text-success">{value}</span>
-      {rest}
+      <span className="font-medium">{rawLine.slice(0, nameEnd)}</span>
+      <span className="text-info">{rawLine.slice(nameEnd, valueStart)}</span>
+      <span
+        className={
+          valueKind === 'number' ? 'font-semibold text-success' : 'font-semibold text-warning'
+        }
+      >
+        {value}
+      </span>
+      {rawLine.slice(valueStart + value.length)}
+      {line.ending}
     </>
   )
 }
 
 export function MetricsPanel({ api }: { api: AdminApi }) {
+  const [rawView, setRawView] = useState(false)
+  const [nonZeroOnly, setNonZeroOnly] = useState(false)
   const [query, setQuery] = useState('')
   const [family, setFamily] = useState('')
   const toast = useToast()
   const resource = useResource(
     useCallback(async () => {
       const raw = await api.getPrometheusMetrics()
-      return { ...parseMetrics(raw), raw, updated: new Date() }
+      return { ...parseMetrics(raw), updated: new Date() }
     }, [api])
   )
   const { loading, data, reload } = resource
   const keyword = query.trim().toLowerCase()
-  const activeFamily = data?.families.includes(family) ? family : ''
-  const rows = useMemo(
-    () => filterMetrics(data?.rows ?? [], activeFamily, keyword),
-    [data, activeFamily, keyword]
+  const activeFamily = data?.families.has(family) ? family : ''
+  const allSamples = useMemo(
+    () => data?.lines.filter((line): line is Sample => line.kind === 'sample') ?? [],
+    [data]
   )
-  const output =
-    !keyword && !activeFamily
-      ? (data?.raw ?? '')
-      : rows.length
-        ? rows.map((r) => r.line).join('\n') + '\n'
-        : ''
+  const result = useMemo(
+    () => data && filterMetrics(data, activeFamily, keyword, nonZeroOnly),
+    [data, activeFamily, keyword, nonZeroOnly]
+  )
+  const output = result?.output ?? ''
 
   function download() {
     try {
@@ -96,7 +82,7 @@ export function MetricsPanel({ api }: { api: AdminApi }) {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       <PageHeader
         title="Prometheus Metrics"
         subtitle={data ? `最近刷新于 ${dateTime(data.updated)}` : 'Prometheus 指标快照'}
@@ -113,52 +99,105 @@ export function MetricsPanel({ api }: { api: AdminApi }) {
       </PageHeader>
       <LoadState {...resource} />
       <section className="panel overflow-hidden">
-        <div className="space-y-3 border-b p-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-2 p-3">
+          <div className="segments" role="group" aria-label="指标视图">
+            <button aria-pressed={!rawView} onClick={() => setRawView(false)}>
+              结构化对比
+            </button>
+            <button aria-pressed={rawView} onClick={() => setRawView(true)}>
+              Prometheus 原文
+            </button>
+          </div>
+          <div className="min-w-0 flex-1 basis-64">
             <SearchBox
-              placeholder="搜索指标名、model、backend_id"
+              placeholder="搜索指标名、model、backend_id 或标签"
               value={query}
               onChange={setQuery}
             />
-            <span className="hint">
-              {rows.filter((row) => row.sample).length} 条样本 · 复制与下载仅包含当前结果
+          </div>
+          <Button
+            variant="outline"
+            aria-pressed={nonZeroOnly}
+            className="aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+            onClick={() => setNonZeroOnly(!nonZeroOnly)}
+          >
+            仅看非零
+          </Button>
+          <span className="hint rounded-md bg-muted/50 px-2 py-1 tabular-nums" aria-live="polite">
+            显示 {result?.samples.length ?? 0} / {data?.total ?? 0} 条样本 ·
+            复制与下载仅包含当前结果
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-1.5 px-3 pb-3" role="group" aria-label="指标族">
+          <button className="chip" aria-pressed={!activeFamily} onClick={() => setFamily('')}>
+            全部 · {data?.total ?? 0}
+          </button>
+          {data &&
+            [...data.families.values()].map(({ name, help, type, count }) => {
+              const title = [
+                name,
+                type && `# TYPE ${name} ${type}`,
+                help && `# HELP ${name} ${help}`,
+              ]
+                .filter(Boolean)
+                .join('\n')
+              return (
+                <button
+                  key={name}
+                  className="chip max-w-full sm:max-w-60"
+                  title={title}
+                  aria-pressed={activeFamily === name}
+                  onClick={() => setFamily(name)}
+                >
+                  <MiddleTruncate text={familyLabel(name)} title={title} />
+                  <span className="shrink-0 tabular-nums">· {count}</span>
+                </button>
+              )
+            })}
+        </div>
+        {result && (result.malformed > 0 || result.special > 0) && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 border-t border-warning/25 bg-warning/5 px-4 py-2 text-[13px] text-warning"
+          >
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+            <span>
+              当前结果含{' '}
+              {[
+                result.special > 0 && `${result.special} 条特殊或无效数值`,
+                result.malformed > 0 && `${result.malformed} 行格式异常`,
+              ]
+                .filter(Boolean)
+                .join('、')}
+              ，均不参与计算。
+              {result.malformed > 0 && !rawView && (
+                <button type="button" className="ml-1 underline" onClick={() => setRawView(true)}>
+                  查看原文
+                </button>
+              )}
             </span>
           </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="指标族">
-            <button className="chip" aria-pressed={!activeFamily} onClick={() => setFamily('')}>
-              全部
-            </button>
-            {data?.families.map((name) => (
-              <button
-                key={name}
-                className="chip font-mono"
-                aria-pressed={activeFamily === name}
-                onClick={() => setFamily(name)}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        </div>
-        {data &&
-          (output.trim() ? (
+        )}
+        {result &&
+          (rawView && output ? (
             <pre
               tabIndex={0}
               aria-label="Prometheus 指标文本"
-              className="max-h-[65dvh] overflow-auto p-4 font-mono text-xs leading-6 sm:text-[13px]"
+              className="max-h-[65dvh] overflow-y-auto border-t p-4 font-mono text-[13px] leading-6 whitespace-pre-wrap wrap-anywhere"
             >
               <code>
-                {rows.map((row, index) => (
-                  <span key={index}>
-                    <MetricLine row={row} />
-                    {index < rows.length - 1 && '\n'}
-                  </span>
+                {result.lines.map((line) => (
+                  <RawLine key={line.index} line={line} />
                 ))}
               </code>
             </pre>
+          ) : result.samples.length ? (
+            <MetricTables samples={result.samples} allSamples={allSamples} family={activeFamily} />
           ) : (
-            <p className="p-8 text-center text-muted-foreground">
-              {keyword || activeFamily ? '没有匹配的指标' : '当前暂无 Prometheus 指标数据'}
+            <p className="border-t p-8 text-center text-muted-foreground">
+              {keyword || activeFamily || nonZeroOnly
+                ? '没有匹配的指标'
+                : '当前暂无可对比的指标样本'}
             </p>
           ))}
       </section>
