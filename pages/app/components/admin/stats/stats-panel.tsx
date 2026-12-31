@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { ChartSpline, ListFilter, RefreshCw, Table2 } from 'lucide-react'
 import type { AdminApi } from '~/apis'
@@ -7,7 +7,7 @@ import { Button } from '../../ui/button'
 import { Switch } from '../../ui/switch'
 import { LoadState, MiddleTruncate, PageHeader } from '../common'
 import { HistoricalCharts } from './historical-charts'
-import { isAnomaly, prepareSeries, tickTime, type Series } from './series'
+import { hasLatencySpike, isAnomaly, prepareSeries, tickTime, type Series } from './series'
 import { Overview, SummaryTable } from './summary'
 import { SeriesFilter } from './series-filter'
 import { TIME_RANGES, type StatsTimeRange } from './time-ranges'
@@ -59,6 +59,7 @@ export function StatsPanel({ api }: { api: AdminApi }) {
     return all
   }, [all, activeModel, custom, selectedIds, focused])
   const anomalies = selected.filter(isAnomaly)
+  const spikes = selected.filter(hasLatencySpike)
   const scope = focused
     ? `聚焦 ${selected.length} 条`
     : activeModel
@@ -79,12 +80,25 @@ export function StatsPanel({ api }: { api: AdminApi }) {
     return () => document.removeEventListener('keydown', close)
   }, [filterOpen])
 
-  let subtitle: string
+  let subtitle: ReactNode
   if (current) {
-    const period = `${tickTime(current.start.getTime(), true)} 至 ${tickTime(current.end.getTime(), true)}`
-    subtitle = error
-      ? `${current.range.label}刷新失败 · 下方仍为 ${period} 的上次快照`
-      : `${current.range.label} · ${current.range.granularityLabel} · ${period}（本地时间）`
+    const { start, end, range } = current
+    const crossDay = start.toDateString() !== end.toDateString()
+    const period = `${tickTime(start.getTime(), true)} 至 ${tickTime(end.getTime(), true)}`
+    subtitle = error ? (
+      `${range.label}刷新失败 · 下方仍为 ${period} 的上次快照`
+    ) : (
+      <span className="text-xs sm:text-sm">
+        {range.label} ·{' '}
+        <span className={crossDay ? 'max-[420px]:hidden' : undefined}>
+          {range.granularityLabel} ·{' '}
+        </span>
+        <span className="whitespace-nowrap sm:hidden">
+          {tickTime(start.getTime(), crossDay)}–{tickTime(end.getTime(), crossDay)} 本地
+        </span>
+        <span className="hidden sm:inline">{period}（本地时间）</span>
+      </span>
+    )
   } else {
     const requested = `${requestedRange.label}（${requestedRange.granularityLabel}）`
     subtitle = error ? `${requested}加载失败` : `正在加载${requested}…`
@@ -119,7 +133,7 @@ export function StatsPanel({ api }: { api: AdminApi }) {
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 max-[360px]:space-y-1">
       <PageHeader title="历史趋势" subtitle={subtitle} inline />
       <div className="panel">
         <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 sm:gap-2 sm:px-3 sm:py-2">
@@ -236,7 +250,7 @@ export function StatsPanel({ api }: { api: AdminApi }) {
       )}
       {current && (
         <div
-          className={`space-y-2 transition-opacity ${loading ? 'opacity-60' : ''}`}
+          className={`space-y-2 transition-opacity max-[360px]:space-y-1 ${loading ? 'opacity-60' : ''}`}
           aria-busy={loading}
         >
           {!selected.length ? (
@@ -282,6 +296,8 @@ export function StatsPanel({ api }: { api: AdminApi }) {
               <Overview
                 series={selected}
                 anomalyCount={anomalies.length}
+                spikeCount={spikes.length}
+                onSpikes={() => select(new Set(spikes.map((item) => item.identity)))}
                 onAnomalies={() => select(new Set(anomalies.map((item) => item.identity)))}
               />
               {summary ? (

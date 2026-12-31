@@ -1,7 +1,16 @@
 import { useState } from 'react'
 import { Button } from '../../ui/button'
 import { MiddleTruncate, SearchBox } from '../common'
-import { byVolume, isAnomaly, percent, rateTone, type Series } from './series'
+import {
+  byVolume,
+  exactPercent,
+  formatDuration,
+  hasLatencySpike,
+  isAnomaly,
+  percent,
+  rateTone,
+  type Series,
+} from './series'
 import { SeriesMark } from './summary'
 
 export function SeriesFilter({
@@ -25,6 +34,7 @@ export function SeriesFilter({
     groups.get(item.model)!.push(item)
   }
   const anomalies = all.filter(isAnomaly)
+  const spikes = all.filter(hasLatencySpike)
   const hasMatch = (item: Series) => item.label.toLowerCase().includes(keyword)
   const selectOnly = (items: Series[]) => onSelect(new Set(items.map((item) => item.identity)))
   function toggle(items: Series[], checked: boolean) {
@@ -55,6 +65,14 @@ export function SeriesFilter({
             onClick={() => selectOnly(anomalies)}
           >
             低于 99% ({anomalies.length})
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!spikes.length}
+            onClick={() => selectOnly(spikes)}
+          >
+            尖峰 ≥5s ({spikes.length})
           </Button>
           <Button
             size="sm"
@@ -113,7 +131,22 @@ export function SeriesFilter({
                   </label>
                   <span className="hint tabular-nums max-sm:ml-5">
                     {item.totals.requests.toLocaleString()} 次 ·{' '}
-                    <span className={rateTone(item.totals.rate)}>{percent(item.totals.rate)}</span>
+                    <span
+                      className={rateTone(item.totals.rate)}
+                      title={exactPercent(
+                        item.totals.rate,
+                        item.totals.success,
+                        item.totals.requests
+                      )}
+                    >
+                      {percent(item.totals.rate)}
+                    </span>
+                    {hasLatencySpike(item) && (
+                      <span className="text-destructive">
+                        {' '}
+                        · 峰值 {formatDuration(item.totals.maxTtft)}
+                      </span>
+                    )}
                   </span>
                   <button
                     className="text-link py-1 text-xs max-sm:ml-auto"

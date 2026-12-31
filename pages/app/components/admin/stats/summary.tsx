@@ -1,23 +1,38 @@
 import { Fragment, useState } from 'react'
 import { ChevronDown, CircleAlert, CircleCheck, CircleX } from 'lucide-react'
 import { MiddleTruncate } from '../common'
-import { bucketTime, duration, percent, summarize, type Series } from './series'
+import {
+  bucketStatus,
+  bucketTime,
+  duration,
+  exactPercent,
+  formatDuration,
+  hasLatencySpike,
+  percent,
+  summarize,
+  TTFT_SPIKE_MS,
+  type Series,
+} from './series'
 import type { StatsRangeConfig } from './time-ranges'
 
 export function SeriesMark({ item }: { item: Series }) {
+  const { rate } = item.totals
+  const [label, color] = hasLatencySpike(item)
+    ? ['延迟尖峰', 'bg-destructive']
+    : rate === null
+      ? ['无请求', 'bg-muted-foreground']
+      : rate < 95
+        ? ['异常', 'bg-destructive']
+        : rate < 99
+          ? ['关注', 'bg-warning']
+          : ['正常', 'bg-success']
   return (
-    <svg aria-hidden="true" viewBox="0 0 20 8" className="h-2 w-5 shrink-0">
-      <line
-        x1="2"
-        x2="18"
-        y1="4"
-        y2="4"
-        strokeWidth="3"
-        strokeLinecap="round"
-        stroke={item.color}
-        strokeDasharray={item.dash}
-      />
-    </svg>
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={`size-2 shrink-0 rounded-full ${color}`}
+    />
   )
 }
 
@@ -40,57 +55,94 @@ function Health({ rate }: { rate: number | null }) {
 export function Overview({
   series,
   anomalyCount,
+  spikeCount,
   onAnomalies,
+  onSpikes,
 }: {
   series: Series[]
   anomalyCount: number
+  spikeCount: number
   onAnomalies: () => void
+  onSpikes: () => void
 }) {
   const totals = summarize(series)
-  const cards = [
-    [
-      '总请求量',
-      totals.requests.toLocaleString(),
-      `成功 ${totals.success.toLocaleString()} · 失败 ${totals.failed.toLocaleString()}`,
-    ],
-    [
-      '加权成功率',
-      percent(totals.rate),
-      <div key="status" className="flex flex-wrap items-center gap-x-2">
-        <Health rate={totals.rate} />
-        {anomalyCount > 0 &&
-          (anomalyCount < series.length ? (
-            <button
-              className="text-link"
-              title="筛选成功率低于 99% 的序列（含 95%–99% 关注与 <95% 异常），并更新上方 KPI 汇总范围"
-              onClick={onAnomalies}
-            >
-              {anomalyCount} 条 &lt;99% · 筛选
-            </button>
-          ) : (
-            series.length > 1 && <span>全部 {anomalyCount} 条 &lt;99%</span>
-          ))}
-      </div>,
-    ],
-    ['平均流式 TTFT', duration(totals.streaming), `${totals.streamingCount} 个有效时间桶`],
-    ['平均非流式 TTFT', duration(totals.nonStreaming), `${totals.nonStreamingCount} 个有效时间桶`],
-  ] as const
+  const requests = totals.requests.toLocaleString('zh-CN')
+  const cell =
+    'min-w-0 border-border/70 px-2.5 py-1.5 sm:px-4 sm:py-2 max-lg:odd:border-r max-lg:nth-[-n+2]:border-b lg:not-last:border-r'
+  const value =
+    'flex flex-wrap items-center gap-x-1 text-base font-semibold tracking-tight text-foreground max-[360px]:leading-5 sm:gap-x-2 sm:text-[22px]'
+  const note = 'flex flex-wrap items-center gap-x-1 leading-4 max-sm:text-[11px] sm:gap-x-2'
   return (
-    <dl className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4 lg:gap-4">
-      {cards.map(([title, value, note]) => (
-        <div
-          key={title}
-          className="panel p-2.5 sm:p-4 xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:items-center xl:gap-x-2"
-        >
-          <dt className="text-xs font-medium text-muted-foreground sm:text-sm">{title}</dt>
-          <dd className="mt-0.5 wrap-anywhere text-lg font-semibold tracking-tight sm:mt-1 sm:text-2xl xl:col-span-2 xl:row-start-2">
-            {value}
-          </dd>
-          <dd className="hint mt-0.5 flex min-h-5 items-center sm:mt-1 xl:mt-0 xl:justify-end xl:text-right">
-            {note}
-          </dd>
-        </div>
-      ))}
+    <dl className="panel grid grid-cols-2 text-xs tabular-nums text-muted-foreground lg:grid-cols-4">
+      <div className={cell}>
+        <dt>总请求量</dt>
+        <dd className={value} title={`${requests} 次`}>
+          {totals.requests >= 10000 ? `${(totals.requests / 10000).toFixed(2)} 万` : requests}
+        </dd>
+        <dd className={note}>
+          <span>成功 {totals.success.toLocaleString('zh-CN')}</span>
+          <span className={totals.failed > 0 ? 'text-destructive' : undefined}>
+            失败 {totals.failed.toLocaleString('zh-CN')}
+          </span>
+        </dd>
+      </div>
+      <div className={cell}>
+        <dt>加权成功率</dt>
+        <dd className={value} title={exactPercent(totals.rate, totals.success, totals.requests)}>
+          {totals.rate === null ? '无请求' : percent(totals.rate)}
+          {totals.rate !== null && <Health rate={totals.rate} />}
+        </dd>
+        <dd className={note}>
+          {anomalyCount > 0 &&
+            (anomalyCount < series.length ? (
+              <button className="text-link" onClick={onAnomalies}>
+                {anomalyCount} 条 &lt;99% · 筛选
+              </button>
+            ) : (
+              series.length > 1 && <span>全部 {anomalyCount} 条 &lt;99%</span>
+            ))}
+          {spikeCount > 0 &&
+            (spikeCount < series.length ? (
+              <button className="text-link" onClick={onSpikes}>
+                {spikeCount} 条尖峰
+              </button>
+            ) : (
+              <span className="text-destructive">{spikeCount} 条尖峰</span>
+            ))}
+        </dd>
+      </div>
+      {(['streaming', 'nonStreaming'] as const).map((key) => {
+        const mean = totals[key]
+        const peak = totals[`${key}Max`]
+        return (
+          <div className={cell} key={key}>
+            <dt>{key === 'streaming' ? '流式' : '非流式'} TTFT</dt>
+            <dd className={value} title={mean === null ? undefined : duration(mean)}>
+              {formatDuration(mean)}
+            </dd>
+            <dd className={note}>
+              <span className="hidden sm:inline">
+                有效桶均值（{totals[`${key}Count`].toLocaleString('zh-CN')} 桶）
+              </span>
+              <span className="sm:hidden">
+                {totals[`${key}Count`].toLocaleString('zh-CN')} 有效桶
+              </span>
+              <span
+                className={
+                  (peak ?? 0) >= TTFT_SPIKE_MS ? 'font-medium text-destructive' : undefined
+                }
+                title={
+                  peak === null
+                    ? undefined
+                    : `各后端单个时间桶 TTFT 均值的最大值：${duration(peak)}`
+                }
+              >
+                单桶均峰 {formatDuration(peak)}
+              </span>
+            </dd>
+          </div>
+        )
+      })}
     </dl>
   )
 }
@@ -131,10 +183,10 @@ function BucketTable({ item, range }: { item: Series; range: StatsRangeConfig })
             <tr key={b.time} className="max-md:grid max-md:grid-cols-2">
               {[
                 bucketTime(b.time, range),
-                b.requests,
-                b.success,
-                b.failed,
-                percent(b.rate),
+                bucketStatus(b) ?? b.requests,
+                b.present ? b.success : '-',
+                b.present ? b.failed : '-',
+                <span title={exactPercent(b.rate, b.success, b.requests)}>{percent(b.rate)}</span>,
                 duration(b.streaming),
                 duration(b.nonStreaming),
               ].map((value, i) => (
@@ -223,11 +275,20 @@ export function SummaryTable({
               totals.requests.toLocaleString(),
               totals.success.toLocaleString(),
               totals.failed.toLocaleString(),
-              <div className="flex flex-wrap items-center gap-1">
+              <div
+                className="flex flex-wrap items-center gap-1"
+                title={exactPercent(totals.rate, totals.success, totals.requests)}
+              >
                 {percent(totals.rate)}
                 <Health rate={totals.rate} />
               </div>,
-              <div>
+              <div
+                title={exactPercent(
+                  totals.worst?.rate,
+                  totals.worst?.success,
+                  totals.worst?.requests
+                )}
+              >
                 {percent(totals.worst?.rate)}
                 {totals.worst && <p className="hint">{bucketTime(totals.worst.time, range)}</p>}
               </div>,
