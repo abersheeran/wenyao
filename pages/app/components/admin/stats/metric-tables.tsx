@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronsUpDown, ChevronDown } from 'lucide-react'
 import { MiddleTruncate } from '../common'
 import {
@@ -6,6 +6,7 @@ import {
   extraLabelsNote,
   familyLabel,
   reading,
+  zeroRequestPairs,
   type Comparison,
   type Reading,
   type Sample,
@@ -13,7 +14,12 @@ import {
 
 function Value({ cell, danger }: { cell: Reading; danger?: boolean }) {
   return (
-    <span className={danger ? 'font-medium text-destructive' : ''}>
+    <span
+      title={cell.title}
+      className={
+        danger ? 'font-medium text-destructive' : cell.muted ? 'text-muted-foreground' : ''
+      }
+    >
       {cell.warning ? (
         <span className="tag border-warning/20 bg-warning/10 text-warning">{cell.text}</span>
       ) : cell.shared ? (
@@ -185,7 +191,11 @@ function ComparisonTable({ items }: { items: Comparison[] }) {
     },
     metric('success', '成功'),
     metric('failure', '失败'),
-    metric('rate', '成功率'),
+    metric(
+      'rate',
+      '成功率',
+      '零请求时 Prometheus 默认输出 1，结构化视图对确认无请求的模型+后端显示「无请求」'
+    ),
     metric('streaming', '流式 TTFT'),
     metric('nonStreaming', '非流式 TTFT'),
     metric(
@@ -207,7 +217,15 @@ function ComparisonTable({ items }: { items: Comparison[] }) {
   )
 }
 
-function SampleTable({ items, family }: { items: Sample[]; family: string }) {
+function SampleTable({
+  items,
+  family,
+  zeroRequests,
+}: {
+  items: Sample[]
+  family: string
+  zeroRequests: ReadonlySet<string>
+}) {
   const extraLabels = (item: Sample) => extraLabelsNote(item, ['model', 'backend_id'])
   const columns: Column<Sample>[] = [
     {
@@ -240,12 +258,15 @@ function SampleTable({ items, family }: { items: Sample[]; family: string }) {
     },
     {
       label: '数值',
-      sort: (item) => item.numericValue,
-      render: (item) => (
-        <span title={item.value}>
-          <Value cell={reading(item)} />
-        </span>
-      ),
+      sort: (item) => reading(item, zeroRequests).number,
+      render: (item) => {
+        const cell = reading(item, zeroRequests)
+        return (
+          <span title={cell.title ? undefined : item.value}>
+            <Value cell={cell} />
+          </span>
+        )
+      },
     },
   ]
   if (items.some((item) => item.timestamp !== undefined)) {
@@ -275,13 +296,17 @@ export function MetricTables({
   allSamples: Sample[]
   family: string
 }) {
-  const { comparisons, other } = family
-    ? { comparisons: [], other: samples }
-    : compareMetrics(samples, allSamples)
+  const zeroRequests = useMemo(() => zeroRequestPairs(allSamples), [allSamples])
+  const { comparisons, other } = useMemo(
+    () => (family ? { comparisons: [], other: samples } : compareMetrics(samples, allSamples)),
+    [family, samples, allSamples]
+  )
   return (
     <>
       {!!comparisons.length && <ComparisonTable items={comparisons} />}
-      {!!other.length && <SampleTable key={family} items={other} family={family} />}
+      {!!other.length && (
+        <SampleTable key={family} items={other} family={family} zeroRequests={zeroRequests} />
+      )}
     </>
   )
 }

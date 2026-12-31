@@ -204,6 +204,8 @@ export type Reading = {
   number: number | null
   warning?: boolean
   shared?: boolean
+  muted?: boolean
+  title?: string
   note?: string
 }
 export type Comparison = {
@@ -238,14 +240,95 @@ function fieldFor(sample: Sample): Field | undefined {
   }
 }
 
+const modelKeys = ['model', 'backend_id'] as const
+const requestKeys = ['model', 'backend_id', 'status'] as const
 const missing: Reading = { text: '-', number: null }
 const warning = (text: string): Reading => ({ text, number: null, warning: true })
 
-export function reading(sample: Sample): Reading {
+function pairKey(model: string, backend: string) {
+  return JSON.stringify([model, backend])
+}
+
+function isCleanZero(samples: Sample[], knownKeys: readonly string[]) {
+  return (
+    samples.length === 1 && samples[0].numericValue === 0 && !extraLabelsNote(samples[0], knownKeys)
+  )
+}
+
+function isAbsentOrCleanZero(samples: Sample[], knownKeys: readonly string[]) {
+  return !samples.length || isCleanZero(samples, knownKeys)
+}
+
+// Identify (model, backend_id) pairs confirmed to have zero completed requests from
+// the complete unfiltered snapshot, since the exporter defaults success_rate to 1.
+export function zeroRequestPairs(allSamples: Sample[]): Set<string> {
+  const evidence = new Map<
+    string,
+    { success: Sample[]; failure: Sample[]; duration: Sample[]; contradiction: boolean }
+  >()
+  const entry = (id: string) => {
+    let item = evidence.get(id)
+    if (!item) {
+      item = { success: [], failure: [], duration: [], contradiction: false }
+      evidence.set(id, item)
+    }
+    return item
+  }
+
+  for (const sample of allSamples) {
+    const { model, backend_id: backend } = sample.labels
+    if (model === undefined || backend === undefined) continue
+    const id = pairKey(model, backend)
+    if (sample.name === 'llm_proxy_requests_total') {
+      const ev = entry(id)
+      if (sample.labels.status === 'success') ev.success.push(sample)
+      else if (sample.labels.status === 'failure') ev.failure.push(sample)
+      else ev.contradiction = true
+    } else if (sample.name === 'llm_proxy_request_duration_seconds_count') {
+      entry(id).duration.push(sample)
+    } else if (sample.name === 'llm_proxy_ttft_seconds_count') {
+      if (sample.numericValue !== 0) entry(id).contradiction = true
+    }
+  }
+
+  const zero = new Set<string>()
+  for (const [id, ev] of evidence) {
+    if (ev.contradiction) continue
+    const hasZeroTotals =
+      (isCleanZero(ev.success, requestKeys) && isCleanZero(ev.failure, requestKeys)) ||
+      isCleanZero(ev.duration, modelKeys)
+    if (
+      hasZeroTotals &&
+      isAbsentOrCleanZero(ev.success, requestKeys) &&
+      isAbsentOrCleanZero(ev.failure, requestKeys) &&
+      isAbsentOrCleanZero(ev.duration, modelKeys)
+    ) {
+      zero.add(id)
+    }
+  }
+  return zero
+}
+
+export function reading(sample: Sample, zeroRequests?: ReadonlySet<string>): Reading {
   const { numericValue: number, value, valueKind } = sample
   if (number === null) return warning(valueKind === 'invalid' ? `格式异常 · ${value}` : value)
   if (sample.name === 'llm_proxy_success_rate') {
     if (number < 0 || number > 1) return warning(value)
+    const { model, backend_id: backend } = sample.labels
+    if (
+      number === 1 &&
+      model !== undefined &&
+      backend !== undefined &&
+      zeroRequests?.has(pairKey(model, backend)) &&
+      !extraLabelsNote(sample, modelKeys)
+    ) {
+      return {
+        text: '无请求',
+        number: null,
+        muted: true,
+        title: `当前快照无请求（Prometheus 原始值 ${value}）`,
+      }
+    }
     return { number, text: `${Number((number * 100).toFixed(2))}%` }
   }
   return { number, text: value }
@@ -263,10 +346,14 @@ export function extraLabelsNote(sample: Sample, knownKeys: readonly string[]) {
     .join(' · ')
 }
 
-function single(samples: Sample[], knownKeys: readonly string[]): Reading {
+function single(
+  samples: Sample[],
+  knownKeys: readonly string[],
+  zeroRequests?: ReadonlySet<string>
+): Reading {
   if (!samples.length) return missing
   if (samples.length > 1) return warning('多条样本')
-  const cell = reading(samples[0])
+  const cell = reading(samples[0], zeroRequests)
   const note = extraLabelsNote(samples[0], knownKeys)
   return note ? { ...cell, note } : cell
 }
@@ -325,6 +412,7 @@ export function compareMetrics(samples: Sample[], allSamples: Sample[] = samples
     backendModels.get(backend)!.add(model)
   }
 
+  const zeroRequests = zeroRequestPairs(allSamples)
   const groups = new Map<string, { model: string; backend: string; lines: Sample[] }>()
   const active = new Map<string, Sample[]>()
   const other: Sample[] = []
@@ -335,14 +423,12 @@ export function compareMetrics(samples: Sample[], allSamples: Sample[] = samples
       if (!active.has(backend)) active.set(backend, [])
       active.get(backend)!.push(sample)
     } else if (field && model !== undefined && backend !== undefined) {
-      const id = JSON.stringify([model, backend])
+      const id = pairKey(model, backend)
       if (!groups.has(id)) groups.set(id, { model, backend, lines: [] })
       groups.get(id)!.lines.push(sample)
     } else other.push(sample)
   }
 
-  const modelKeys = ['model', 'backend_id']
-  const requestKeys = [...modelKeys, 'status']
   const comparisons: Comparison[] = []
   const joined = new Set<string>()
   for (const [id, group] of groups) {
@@ -359,7 +445,7 @@ export function compareMetrics(samples: Sample[], allSamples: Sample[] = samples
     const cells = {
       success: single(get('success'), requestKeys),
       failure: single(get('failure'), requestKeys),
-      rate: single(get('rate'), modelKeys),
+      rate: single(get('rate'), modelKeys, zeroRequests),
       duration: single(get('duration'), modelKeys),
       streaming: ttft(get('streamSum'), get('streamCount')),
       nonStreaming: ttft(get('nonStreamSum'), get('nonStreamCount')),
